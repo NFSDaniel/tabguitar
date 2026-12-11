@@ -4,26 +4,32 @@
 
 ## Stare curentă
 
-- **Pasul curent:** 2. Căi, descărcarea modelelor, încărcare offline (nu a început)
-- **Ultimul pas trecut:** 1. Scheletul repo-ului, mediul Python, lockfile (PASS, o singură sesiune, fără iterații de reparare)
-- **Ultimul commit:** — (repo git inițializat, dar niciun commit încă; commit-ul Pasului 1 așteaptă acordul utilizatorului)
-- **Ce funcționează:** mediul Python 3.11 reproductibil (`uv`), toate pachetele AI se importă, torch CPU, fără TensorFlow, MP3 citit/scris prin soundfile (fără FFmpeg), Basic Pitch rulează pe ONNX.
-- **Comenzi utile** (uv nu e în PATH; instalat cu `pip install --user uv`, deci `python -m uv` sau adaugă `C:\Users\Daniel\AppData\Roaming\Python\Python311\Scripts` în PATH):
-  - `uv sync --project backend --locked`
-  - `uv run --project backend python scripts/check_env.py`
-  - `uv run --project backend pytest -q -m "not slow"`
-  - `uv run --project backend ruff check .` și `uv run --project backend ruff format --check .`
-- **Dependențe instalate (versiuni fixate):** torch 2.15.0+cpu, torchaudio 2.11.1+cpu, demucs 4.0.1, basic-pitch 0.4.0, beat_this 1.1.0 (git b95c8ab), numpy 2.4.6, onnxruntime 1.32.0, soundfile 0.14.0 (libsndfile 1.2.2), soxr 1.2.0, setuptools 80.10.2 (<81). Detalii în [ADR-0001](docs/adr/0001-dependency-pins.md).
+- **Pasul curent:** 3. Generatorul de audio sintetic (nu a început)
+- **Ultimul pas trecut:** 2. Căi, descărcarea modelelor, încărcare offline (PASS, 0 iterații de reparare; necomis, așteaptă commit-ul sesiunii părinte)
+- **Ultimul commit:** 83f6e74 (Pasul 1)
+- **Ce funcționează:** `tabstudio.paths` (căi dev/înghețat, suprascrieri prin `TABSTUDIO_DATA_DIR` / `TABSTUDIO_MODELS_DIR`, `configure_runtime_env`), `scripts/fetch_models.py` (idempotent, sha256 fixat, manifest), `tabstudio.models` (`load_demucs`, `basic_pitch_model_path`, `load_beat_tracker`, `ModelMissingError`), toate încărcate cu rețeaua blocată. Importul `tabstudio.models` nu importă torch.
+- **Comenzi utile** (uv nu e în PATH; folosește `python -m uv`, sau adaugă `C:\Users\Daniel\AppData\Roaming\Python\Python311\Scripts` în PATH):
+  - `python -m uv sync --project backend --locked`
+  - `python -m uv run --project backend python scripts/check_env.py`
+  - `python -m uv run --project backend python scripts/fetch_models.py` (descarcă/verifică modelele în `models/`)
+  - `python -m uv run --project backend pytest -q` (cu slow) / `-m "not slow"`
+  - `python -m uv run --project backend ruff check .` și `ruff format --check .`
+- **Modele (în `models/`, ignorate de git; sha256 fixate în `scripts/fetch_models.py`):**
+  - `demucs/5c90dfd2-34c22ccb.th` (htdemucs_6s, 55 MB) sha256 `34c22ccb381c6f9f…02ddd`, MIT; `demucs/htdemucs_6s.yaml` (copiat din pachetul demucs 4.0.1) sha256 `20740515127…f58`.
+  - `beat_this/final0.ckpt` (81 MB) sha256 `8c328b45f59d8dd3…8331`, MIT (cod și greutăți, conform README).
+  - `basic_pitch/nmp.onnx` (230 KB, copiat din pachetul basic-pitch 0.4.0) sha256 `2c3c1d144bfa61ad…a0ec`, Apache-2.0.
+- **Dependențe instalate:** neschimbate față de Pasul 1 (vezi [ADR-0001](docs/adr/0001-dependency-pins.md)).
 - **Probleme cunoscute / datorii:**
-  - `uv pip check` raportează o singură „incompatibilitate”: basic-pitch cere `tensorflow`, absent intenționat (override în `pyproject.toml`). Așteptat, documentat în ADR-0001.
-  - Basic Pitch și resampy afișează avertismente la import (CoreML/TFLite/TF lipsă, `pkg_resources` depreciat). Inofensive.
-  - torchaudio 2.11.1 cu torch 2.15.0: versiuni diferite, dar funcționează. De urmărit la Spike A (împachetare).
-  - `ruff.toml` și `.gitattributes` în rădăcină nu erau în lista pasului (justificate în jurnal).
-- **Decizii deschise (le decide utilizatorul):** niciuna. Luate: interfața în engleză, licență MIT.
+  - (din Pasul 1) `uv pip check` raportează doar lipsa intenționată a `tensorflow`; avertismente inofensive la importul Basic Pitch/resampy; torchaudio 2.11.1 cu torch 2.15.0 de urmărit la Spike A.
+  - torch ≥ 2.6 încarcă implicit cu `weights_only=True`: checkpoint-ul demucs conține `HTDemucs` și `fractions.Fraction`, deci `load_demucs` le permite explicit prin `torch.serialization.safe_globals` (nu dezactivează verificarea). Dacă se schimbă versiunea demucs/torch, testul offline prinde problema.
+  - Rulat din rădăcina repo-ului, pytest afișează `PytestUnknownMarkWarning: slow` (pyproject.toml e în `backend/`, nu în rădăcină); inofensiv, comanda din plan funcționează.
+  - `fetch_models.py`: o descărcare întreruptă lasă un `*.tmp` (suprascris la rularea următoare); verificarea hash-ului se face după `os.replace`, cu ștergerea fișierului la nepotrivire. Acceptabil pentru un script de dezvoltare.
+  - Licența greutăților Basic Pitch nu e declarată separat; se folosește Apache-2.0 al pachetului (de revăzut la `THIRD_PARTY_NOTICES.md`). README-ul beat_this avertizează că unele date de antrenare sunt sub licențe Creative Commons limitate.
+- **Decizii deschise (le decide utilizatorul):** niciuna.
 - **Pregătiri ale utilizatorului:**
-  - [x] Pasul 1: acord pentru instalarea `uv` (instalat prin pip, vezi jurnal).
+  - [x] Pasul 1: acord pentru instalarea `uv`.
   - [ ] Pasul 4: activarea funcției Windows „Windows Sandbox” (necesită admin și restart).
-  - [ ] Pasul 22: 1–2 melodii mp3 rock cu chitară clară + TAB-ul lor cunoscut, pentru comparație.
+  - [ ] Pasul 22: 1–2 melodii mp3 rock cu chitară clară + TAB-ul lor cunoscut.
 
 ## ADR-uri
 
@@ -52,4 +58,11 @@ Format pentru o intrare (maximum ~10 rânduri):
 - uv: `irm … | iex` a fost blocat de sistemul de permisiuni; instalat prin `pip install --user uv` (0.13.14).
 - Poarta: G1 pytest 1 passed; G2 ruff check + format OK; G3 după ștergerea `.venv`: `uv sync --locked` + `check_env.py` ies cu 0 ((a) CPU, (b) fără TF, (c) MP3 OK, (d) importuri OK, inclusiv submodule), Basic Pitch ONNX a detectat corect un A3 sintetic, fără `tensorflow` în `sys.modules`; `uv pip check`: doar incompatibilitatea tensorflow așteptată (vezi probleme cunoscute).
 - Decizii: ADR-0001. Lecție: `check_env` importa doar pachetele de top și nu prindea `pkg_resources` lipsă; acum importă și submodulele folosite de pipeline.
+- Commit: — (în așteptare)
+
+### Pasul 2: Căi, descărcarea modelelor, încărcare offline (2026-12-11) PASS, iterații: 0 reparări (1 corectură de orchestrator)
+- Creat: `backend/tabstudio/paths.py`, `backend/tabstudio/models.py`, `scripts/fetch_models.py`, `backend/tests/test_paths.py` (16 teste), `backend/tests/test_models_offline.py` (4 rapide + 1 slow). Modificat: `progress.md`. `models/` (ignorat de git) conține modelele și `manifest.json`.
+- Dependențe: nicio schimbare. Modele: vezi „Stare curentă”.
+- Poarta: pytest 22 passed (cu slow, de două ori, fără flakiness); ruff check + format OK; `fetch_models.py` a doua rulare: doar `[ok]`, mtime-uri neschimbate; test offline (connect blocat, TORCH_HOME gol rămas gol) trece; `models/` ignorat; manifest cu licențe, sha256 verificate cu `sha256sum`. Verificator Sonnet: PASS.
+- Decizii: Haiku a scris paths/models/teste; `fetch_models.py` scris de orchestrator. Corectură: `load_demucs` pica pe `weights_only` (torch 2.15), rezolvat cu `safe_globals([HTDemucs, Fraction])`. Fișierele yaml demucs și `nmp.onnx` se copiază din pachetele instalate, nu se descarcă.
 - Commit: — (în așteptare)

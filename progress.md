@@ -4,43 +4,42 @@
 
 ## Stare curentă
 
-- **Pasul curent:** 4. Spike A, împachetarea: **tehnic terminat, în așteptarea verificării și a commit-ului** (sesiunea părinte). Pasul 5 nu a început.
-- **Ultimul pas comis:** 3 (8614391). Fixture-ul sintetic confirmat de utilizator.
-- **Spike A (Pasul 4):** PyInstaller `--onedir` rulează în Windows Sandbox (fără rețea, dist read-only): exe iese cu 0, Demucs + Basic Pitch + beat_this funcționează, `dist` 1,3 GB, pornire la rece ~10 s de importuri, separare 10 s ≈ 7 s, vârf memorie ≈ 1,26 GB. **Decizie: PyInstaller, Planul B nu e necesar** ([ADR-0002](docs/adr/0002-packaging.md)). Necesar: `vcruntime140_threads.dll` copiat manual; nu exclude `torch.testing`.
-- **Sintetic (Pasul 3):** `backend/tests/support/synth.py`; `python -m uv run --project backend python scripts/make_sync_fixture.py` regenerează fixture-ul (`*.flac` ignorate de git).
-- **Ce funcționează:** `tabstudio.paths`, `scripts/fetch_models.py` (idempotent), `tabstudio.models` (offline), generatorul sintetic, și spike-ul de împachetare.
-- **Comenzi utile** (uv nu e în PATH; folosește `python -m uv`, sau adaugă `C:\Users\Daniel\AppData\Roaming\Python\Python311\Scripts` în PATH):
+- **Pasul curent:** 5. Spike B, sincronizarea: **terminat; utilizatorul a confirmat auditiv (0.5x/0.75x/1x, TAB-ul și cursorul merg bine)**; în așteptarea commit-ului. Pasul 6 nu a început.
+- **Ultimul pas comis:** 4 (ec67991). Pașii 1-4 confirmați.
+- **Spike B (Pasul 5), rezultate automate:** `spikes/sync/` (Vite + TS vanilla, alphaTab 1.9.0, signalsmith-stretch 1.3.2, @soundtouchjs/core 2.1.1). Un singur worklet: piste → câștiguri → Σ → UN stretcher. **Ales: Signalsmith Stretch** ([ADR-0003](docs/adr/0003-time-stretcher.md)). Bench offline pe tot fixture-ul (337 clicks): eroare de poziție 0.03 ms medie / 0.33 ms std la 0.5x, derivă −0.01 ms/min; SoundTouch ±14 ms std (nu poate ține cursorul pe bătaie). Formula `srcPosAudible` și sursa tick-ului (`beat.absolutePlaybackStart`) în [ADR-0004](docs/adr/0004-cursor-sync.md); serverul local confirmat tehnic (COOP/COEP, `crossOriginIsolated`) în [ADR-0005](docs/adr/0005-local-http-server.md). CPU ≈ 6,7% dintr-un nucleu (0.5x, 2 piste); heap JS firul principal ≈ 87 MB, piste în worklet ≈ 127 MB (memoria procesului WebView nu s-a putut măsura din pagină). vitest: 18 teste.
+- **Nerezolvat la Pasul 5:** (confirmarea auditivă s-a făcut, în rezumat: „se aude bine, merg 0.5/0.75/1x, merge TAB-ul și linia”; valoarea de calibrare și preferința Signalsmith/SoundTouch nu au fost notate) calitatea Signalsmith pe chitară reală distorsionată (fixture-ul e Karplus-Strong sintetic) se reevaluează la Pasul 22; WebView2/pywebview netestat (pașii 23-27).
+- **Comenzi spike B** (din `spikes/sync/`): `npm run dev` (http://127.0.0.1:5174/, bench la `/bench.html`), `npm test`, `npm run typecheck`, `npm run build`. `npm run dev` copiază fontul Bravura în `public/font/` (ignorat de git).
+- **Spike A (Pasul 4):** PyInstaller `--onedir`, [ADR-0002](docs/adr/0002-packaging.md). `dist` 1,3 GB, pornire la rece ~10 s, vârf memorie ≈ 1,26 GB. Necesar: `vcruntime140_threads.dll`; nu exclude `torch.testing`.
+- **Sintetic (Pasul 3):** `python -m uv run --project backend python scripts/make_sync_fixture.py` regenerează fixture-ul (`*.flac` ignorate de git).
+- **Comenzi utile** (uv nu e în PATH; folosește `python -m uv`):
   - `python -m uv sync --project backend --locked`
   - `python -m uv run --project backend python scripts/check_env.py`
-  - `python -m uv run --project backend python scripts/fetch_models.py` (descarcă/verifică modelele în `models/`)
+  - `python -m uv run --project backend python scripts/fetch_models.py`
   - `python -m uv run --project backend pytest -q` (cu slow) / `-m "not slow"`
   - `python -m uv run --project backend ruff check .` și `ruff format --check .`
-- **Modele (în `models/`, ignorate de git; sha256 fixate în `scripts/fetch_models.py`):**
-  - `demucs/5c90dfd2-34c22ccb.th` (htdemucs_6s, 55 MB) sha256 `34c22ccb381c6f9f…02ddd`, MIT; `demucs/htdemucs_6s.yaml` (copiat din pachetul demucs 4.0.1) sha256 `20740515127…f58`.
-  - `beat_this/final0.ckpt` (81 MB) sha256 `8c328b45f59d8dd3…8331`, MIT (cod și greutăți, conform README).
-  - `basic_pitch/nmp.onnx` (230 KB, copiat din pachetul basic-pitch 0.4.0) sha256 `2c3c1d144bfa61ad…a0ec`, Apache-2.0.
-- **Dependențe instalate:** neschimbate față de Pasul 1 (vezi [ADR-0001](docs/adr/0001-dependency-pins.md)).
+- **Modele (în `models/`, ignorate de git; sha256 fixate în `scripts/fetch_models.py`):** demucs htdemucs_6s (MIT), beat_this final0.ckpt (MIT), basic_pitch nmp.onnx (Apache-2.0).
+- **Dependențe Python:** neschimbate (ADR-0001). **Dependențe npm (spike):** vezi `spikes/sync/package.json` (versiuni exacte).
 - **Probleme cunoscute / datorii:**
-  - (din Pasul 1) `uv pip check` raportează doar lipsa intenționată a `tensorflow`; avertismente inofensive la importul Basic Pitch/resampy; torchaudio 2.11.1 cu torch 2.15.0 de urmărit la Spike A.
-  - torch ≥ 2.6 încarcă implicit cu `weights_only=True`: checkpoint-ul demucs conține `HTDemucs` și `fractions.Fraction`, deci `load_demucs` le permite explicit prin `torch.serialization.safe_globals` (nu dezactivează verificarea). Dacă se schimbă versiunea demucs/torch, testul offline prinde problema.
-  - Rulat din rădăcina repo-ului, pytest afișează `PytestUnknownMarkWarning: slow` (pyproject.toml e în `backend/`, nu în rădăcină); inofensiv, comanda din plan funcționează.
-  - `fetch_models.py`: o descărcare întreruptă lasă un `*.tmp` (suprascris la rularea următoare); verificarea hash-ului se face după `os.replace`, cu ștergerea fișierului la nepotrivire. Acceptabil pentru un script de dezvoltare.
-  - (Spike A) Fixture-ul sintetic nu e recunoscut ca chitară de Demucs (energia ajunge pe `bass`, stem-ul `guitar` e aproape mut): spike-ul dovedește că rulează, nu calitatea; calitatea se măsoară la Pasul 22. `torch_cpu.dll` apare de două ori în dist (~295 MB de recuperat la Pasul 38). Basic Pitch durează 9-22 s pe 10 s de audio (de profilat la Pasul 11). PyInstaller rulat cu `uv run --with`, nefixat în `pyproject.toml`.
-  - Licența greutăților Basic Pitch nu e declarată separat; se folosește Apache-2.0 al pachetului (de revăzut la `THIRD_PARTY_NOTICES.md`). README-ul beat_this avertizează că unele date de antrenare sunt sub licențe Creative Commons limitate.
+  - (din Pașii 1-4) avertismente inofensive la Basic Pitch/resampy; torch ≥ 2.6 `weights_only` rezolvat cu `safe_globals`; pytest din rădăcină arată `PytestUnknownMarkWarning`; `fetch_models.py` poate lăsa `*.tmp`; stem-ul `guitar` din fixture sintetic e aproape mut în Demucs; `torch_cpu.dll` dublat în dist (~295 MB); Basic Pitch lent (9-22 s / 10 s audio); PyInstaller nefixat; licența greutăților Basic Pitch și datele de antrenare beat_this de revăzut la `THIRD_PARTY_NOTICES.md`.
+  - (Spike B) Signalsmith se încarcă prin extragerea textului din `node_modules` și `new Function` în worklet: la aplicația reală se copiază fișierul MIT în repo și CSP trebuie să permită `unsafe-eval`/`wasm-unsafe-eval`. La reluarea după pauză ceasul face un pas înapoi minuscul (~20 ms). Fixture-ul se termină pe ultimul downbeat, deci ultima jumătate de bătaie e „prinsă” la capăt (pipeline-ul real extrapolează).
 - **Decizii deschise (le decide utilizatorul):** niciuna.
 - **Pregătiri ale utilizatorului:**
   - [x] Pasul 1: acord pentru instalarea `uv`.
-  - [x] Pasul 4: Windows Sandbox activat, calculator repornit (confirmat).
+  - [x] Pasul 4: Windows Sandbox activat.
+  - [x] Pasul 5: ascultă spike-ul de sincronizare (checklist de mai jos), cu căști cu fir dacă se poate.
   - [ ] Pasul 22: 1–2 melodii mp3 rock cu chitară clară + TAB-ul lor cunoscut.
 
 ## ADR-uri
 
 - [ADR-0001: Dependency pins and environment](docs/adr/0001-dependency-pins.md)
 - [ADR-0002: Packaging with PyInstaller (onedir)](docs/adr/0002-packaging.md)
+- [ADR-0003: Time stretcher: Signalsmith Stretch](docs/adr/0003-time-stretcher.md)
+- [ADR-0004: Cursor sync: own cursor, srcPosAudible, tick source](docs/adr/0004-cursor-sync.md)
+- [ADR-0005: Local HTTP server](docs/adr/0005-local-http-server.md)
 
 ## Checklist-uri manuale în curs
 
-(niciunul)
+(niciunul; Pasul 5 confirmat de utilizator)
 
 ## Jurnal
 
@@ -83,4 +82,11 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Dependențe: PyInstaller doar prin `uv run --with` (nefixat).
 - Poarta: ruff OK; pornire: 34 passed (non-slow); Sandbox: exe exit 0 de două ori, `network_reachable: false`, 66 note, 31 bătăi / 17 downbeat-uri, `guitar.wav` scris (stem aproape mut, vezi probleme cunoscute).
 - Decizii: PyInstaller, nu Planul B (ADR-0002). Eșec Sandbox #1: `vcruntime140_threads.dll` lipsă, rezolvat în spec; build #1: `torch.testing` exclus din greșeală.
+- Commit: — (în așteptare)
+
+### Pasul 5: Spike B, sincronizarea (2026-12-11) PASS, confirmat auditiv de utilizator (poarta spike: G3; G4/G7 relaxate)
+- Creat: `spikes/sync/{package.json,package-lock.json,tsconfig.json,vite.config.ts,index.html,bench.html,scripts/copy-assets.mjs}`, `spikes/sync/src/{sync.ts,sync.test.ts,gains.ts,engine.ts,engine.worklet.ts,score.ts,main.ts,bench.ts}`, `docs/adr/0003..0005`. Modificat: `.gitignore` (+`spikes/sync/public/font/`), `progress.md`.
+- Dependențe npm (exacte): @coderline/alphatab 1.9.0, signalsmith-stretch 1.3.2, @soundtouchjs/core 2.1.1, vite 8.4.2, vitest 5.1.2, typescript 7.0.2.
+- Poarta: vitest 18 passed; `tsc --noEmit` ok; `vite build` ok; bench offline (vezi „Stare curentă”); ceas în timp real: pantă 0.501/0.4996 s/s la 0.5x, fără pași înapoi, pauză îngheață ceasul; consolă fără erori; `crossOriginIsolated` true.
+- Decizii: Signalsmith (ADR-0003); cursor propriu + formula `srcPosAudible` (ADR-0004); server HTTP confirmat tehnic (ADR-0005).
 - Commit: — (în așteptare)

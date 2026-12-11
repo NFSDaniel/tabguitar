@@ -10,3 +10,6 @@ __pycache__/
 
 # Regenerable sync fixture audio (python scripts/make_sync_fixture.py)
 spikes/sync/public/fixture/*.flac
+
+# Spike B: font copied from node_modules by scripts/copy-assets.mjs
+spikes/sync/public/font/

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TabStudio spike B: sync</title>
+    <style>
+      :root { color-scheme: dark; }
+      body { margin: 0; font: 14px system-ui, sans-serif; background: #141113; color: #ede6e8; }
+      header { position: sticky; top: 0; z-index: 5; background: #1e1a1c; padding: 10px 14px; border-bottom: 1px solid #431322; display: grid; gap: 8px; }
+      .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+      button { background: #292426; color: #ede6e8; border: 1px solid #5c1b2e; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+      button.on { background: #74223a; color: #fff; }
+      button:disabled { opacity: 0.4; cursor: default; }
+      input[type="range"] { accent-color: #a63a58; }
+      #seek { flex: 1; min-width: 200px; }
+      #diag { font: 12px ui-monospace, monospace; color: #a79de1; color: #a79da1; white-space: pre; }
+      #status { color: #f3d9e0; }
+      .mixer { display: flex; gap: 6px; align-items: center; }
+      .mixer span.name { width: 52px; }
+      #scoreWrap { position: relative; background: #f4f0ee; margin: 14px; border-radius: 8px; padding: 8px 0; }
+      #cursor { position: absolute; left: 0; top: 0; width: 3px; background: #a63a58; opacity: 0.85; pointer-events: none; will-change: transform; z-index: 3; }
+      #alphaTab { color: #000; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="row">
+        <button id="play" disabled>Play</button>
+        <input id="seek" type="range" min="0" max="180" step="0.01" value="0" disabled />
+        <span id="time">0:00.00</span>
+        <span>Speed:</span>
+        <button class="speed" data-speed="0.5">0.5x</button>
+        <button class="speed" data-speed="0.75">0.75x</button>
+        <button class="speed on" data-speed="1">1x</button>
+      </div>
+      <div class="row">
+        <label>Stretcher:
+          <select id="stretcher">
+            <option value="signalsmith">Signalsmith Stretch</option>
+            <option value="soundtouch">SoundTouch</option>
+          </select>
+        </label>
+        <label><input id="bypass" type="checkbox" checked /> bypass stretcher at 1x</label>
+        <label>Latency offset: <input id="latency" type="range" min="-300" max="300" step="5" value="0" /> <b id="latencyVal">0 ms</b></label>
+        <button id="latencyReset">0</button>
+      </div>
+      <div class="row">
+        <div class="mixer"><span class="name">guitar</span><input id="vol0" type="range" min="0" max="1" step="0.01" value="1" /><button id="mute0">M</button><button id="solo0">S</button></div>
+        <div class="mixer"><span class="name">drums</span><input id="vol1" type="range" min="0" max="1" step="0.01" value="0.8" /><button id="mute1">M</button><button id="solo1">S</button></div>
+        <span id="status">loading...</span>
+      </div>
+      <div id="diag"></div>
+    </header>
+    <div id="scoreWrap">
+      <div id="cursor"></div>
+      <div id="alphaTab"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -4,8 +4,9 @@
 
 ## Stare curentă
 
-- **Pasul curent:** 7. `song_model.py` (Faza 1, Backend CLI). Pasul 6 (retrospectiva Fazei 0) e făcut: `plan.md` actualizat cu ADR-0001..0005, numărul și ordinea pașilor neschimbate (42); în așteptarea aprobării utilizatorului pentru `plan.md` (poarta Pasului 6) și a commit-ului.
-- **Ultimul pas comis:** 5 (4adbb4f). Pașii 1-5 confirmați. Pasul 6: necomis.
+- **Pasul curent:** 8. `audio_io.py` (Faza 1, Backend CLI). Pasul 7 (`song_model.py`) trecut și comis. Planul actualizat la Pasul 6 e acceptat (utilizatorul a cerut execuție continuă).
+- **Ultimul pas comis:** 7 (vezi `git log`).
+- **Pasul 7, ce funcționează:** `backend/tabstudio/song_model.py` (dataclass-uri frozen `Tuning, Audio, SongMeta, Beat, BeatMap, Note, Event, Measure, Song`; `TUNINGS`, `ALLOWED_DUR16`, `FORMAT_VERSION`; `to_dict`, `from_dict`, `save_song` atomic, `load_song` care respinge `format_version > 1` cu `UnsupportedFormatVersionError`; `validate(song) -> list[str]` pentru invarianții 1-7). Secvențele sunt tupluri; `Audio.stems` e tuplu de perechi (nume, cale) în memorie, dict în JSON. 37 de teste în `backend/tests/test_song_model.py`, cu cel puțin un test negativ per invariantă (`test_invN_*`).
 - **Spike B (Pasul 5), rezultate automate:** `spikes/sync/` (Vite + TS vanilla, alphaTab 1.9.0, signalsmith-stretch 1.3.2, @soundtouchjs/core 2.1.1). Un singur worklet: piste → câștiguri → Σ → UN stretcher. **Ales: Signalsmith Stretch** ([ADR-0003](docs/adr/0003-time-stretcher.md)). Bench offline pe tot fixture-ul (337 clicks): eroare de poziție 0.03 ms medie / 0.33 ms std la 0.5x, derivă −0.01 ms/min; SoundTouch ±14 ms std (nu poate ține cursorul pe bătaie). Formula `srcPosAudible` și sursa tick-ului (`beat.absolutePlaybackStart`) în [ADR-0004](docs/adr/0004-cursor-sync.md); serverul local confirmat tehnic (COOP/COEP, `crossOriginIsolated`) în [ADR-0005](docs/adr/0005-local-http-server.md). CPU ≈ 6,7% dintr-un nucleu (0.5x, 2 piste); heap JS firul principal ≈ 87 MB, piste în worklet ≈ 127 MB (memoria procesului WebView nu s-a putut măsura din pagină). vitest: 18 teste.
 - **Nerezolvat din Faza 0:** (confirmarea auditivă a Pasului 5 s-a făcut, în rezumat: „se aude bine, merg 0.5/0.75/1x, merge TAB-ul și linia”; valoarea de calibrare și preferința Signalsmith/SoundTouch nu au fost notate) calitatea Signalsmith pe chitară reală distorsionată (fixture-ul e Karplus-Strong sintetic) se reevaluează la Pasul 22 (criteriu adăugat în plan); WebView2/pywebview netestat (de verificat la Pasul 25, plan §5).
 - **Comenzi spike B** (din `spikes/sync/`): `npm run dev` (http://127.0.0.1:5174/, bench la `/bench.html`), `npm test`, `npm run typecheck`, `npm run build`. `npm run dev` copiază fontul Bravura în `public/font/` (ignorat de git).
@@ -98,3 +99,11 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Verificare de pornire înainte: pytest not slow 34 passed; ruff curat; `npm test --prefix spikes/sync` 18 passed.
 - Decizii: Signalsmith (ADR-0003), PyInstaller `--onedir` confirmat (ADR-0002), alphaTab 1.9.0 + cursor propriu (ADR-0004), server HTTP confirmat (ADR-0005), fără FFmpeg (ADR-0001). Riscuri Spike A/B închise; riscuri noi în §7.
 - Commit: — (în așteptare)
+
+### Pasul 7: song_model.py (2026-12-11) PASS, iterații: 1 reparare
+- Creat: `backend/tabstudio/song_model.py`, `backend/tests/test_song_model.py` (37 teste). Modificat: `progress.md`. Dependențe: nicio schimbare.
+- Poarta: pytest 72 passed (cu slow); ruff check + format OK; verificator Sonnet: 21 de mutații (fiecare verificare dezactivată pe rând) toate prinse de teste; dus-întors JSON identic la octet; salvare atomică (tmp + fsync + `os.replace`, curățare la eroare); G4-G8 curate.
+- Iterația 1: `validate()` ridica `IndexError` la `time_signature=()`; reparat (se raportează problema și se sar verificările de măsuri), test de regresie adăugat.
+- Abateri: `Audio.stems` tuplu de perechi (imutabilitate); `from_dict` respinge și el `format_version > 1`; `from_dict` verifică doar chei și containere, tipurile scalare nu (validate le presupune corecte).
+- Commit: — (în așteptare)
+

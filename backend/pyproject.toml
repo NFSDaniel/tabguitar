@@ -1,0 +1,48 @@
+[project]
+name = "tabstudio"
+version = "0.1.0"
+description = "Local audio-to-guitar-tab application"
+license = { text = "MIT" }
+requires-python = "==3.11.*"
+dependencies = [
+    "demucs==4.0.1",
+    "basic-pitch",
+    "beat_this",
+    "soundfile",
+    "soxr",
+    "numpy",
+    "torch",
+    "torchaudio",
+    "onnxruntime",
+    # resampy (via basic-pitch) imports pkg_resources, which only ships in setuptools < 81.
+    "setuptools<81",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tabstudio"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+# basic-pitch hard-requires tensorflow on non-macOS; we only use the ONNX backend (ADR-0001).
+override-dependencies = ["tensorflow; sys_platform == 'never'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+beat_this = { git = "https://github.com/CPJKU/beat_this", rev = "b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: runs AI models or takes more than 5 seconds"]
+

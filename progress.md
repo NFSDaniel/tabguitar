@@ -4,9 +4,10 @@
 
 ## Stare curentă
 
-- **Pasul curent:** 3. Generatorul de audio sintetic (nu a început)
-- **Ultimul pas trecut:** 2. Căi, descărcarea modelelor, încărcare offline (PASS, 0 iterații de reparare; necomis, așteaptă commit-ul sesiunii părinte)
-- **Ultimul commit:** 83f6e74 (Pasul 1)
+- **Pasul curent:** 4. Spike A, împachetarea (nu a început; cere Windows Sandbox activat de utilizator)
+- **Ultimul pas trecut:** 3. Generatorul de audio sintetic (PASS, 0 iterații de reparare; necomis, așteaptă commit-ul sesiunii părinte). Rămâne de confirmat de utilizator: ascultarea fixture-ului (`spikes/sync/public/fixture/guitar.flac` + `drums.flac`) sună a chitară + metronom.
+- **Ultimul commit:** f44e863 (Pasul 2)
+- **Sintetic (Pasul 3):** `backend/tests/support/synth.py` (`karplus_strong`, `click`, `distort`, `render(spec) -> (stems{guitar,drums}, truth)`); `python -m uv run --project backend python scripts/make_sync_fixture.py` regenerează determinist fixture-ul (180,5 s, 86 măsuri, 100→130 BPM). Fișierele fixture NU sunt în `.gitignore` (guitar.flac ~10 MB): decizie la commit.
 - **Ce funcționează:** `tabstudio.paths` (căi dev/înghețat, suprascrieri prin `TABSTUDIO_DATA_DIR` / `TABSTUDIO_MODELS_DIR`, `configure_runtime_env`), `scripts/fetch_models.py` (idempotent, sha256 fixat, manifest), `tabstudio.models` (`load_demucs`, `basic_pitch_model_path`, `load_beat_tracker`, `ModelMissingError`), toate încărcate cu rețeaua blocată. Importul `tabstudio.models` nu importă torch.
 - **Comenzi utile** (uv nu e în PATH; folosește `python -m uv`, sau adaugă `C:\Users\Daniel\AppData\Roaming\Python\Python311\Scripts` în PATH):
   - `python -m uv sync --project backend --locked`
@@ -65,4 +66,12 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Dependențe: nicio schimbare. Modele: vezi „Stare curentă”.
 - Poarta: pytest 22 passed (cu slow, de două ori, fără flakiness); ruff check + format OK; `fetch_models.py` a doua rulare: doar `[ok]`, mtime-uri neschimbate; test offline (connect blocat, TORCH_HOME gol rămas gol) trece; `models/` ignorat; manifest cu licențe, sha256 verificate cu `sha256sum`. Verificator Sonnet: PASS.
 - Decizii: Haiku a scris paths/models/teste; `fetch_models.py` scris de orchestrator. Corectură: `load_demucs` pica pe `weights_only` (torch 2.15), rezolvat cu `safe_globals([HTDemucs, Fraction])`. Fișierele yaml demucs și `nmp.onnx` se copiază din pachetele instalate, nu se descarcă.
+- Commit: — (în așteptare)
+
+### Pasul 3: Generatorul de audio sintetic (2026-12-11) PASS, iterații: 0 reparări
+- Creat: `backend/tests/support/{__init__,synth}.py`, `backend/tests/test_synth.py` (13 teste), `scripts/make_sync_fixture.py`, fixture în `spikes/sync/public/fixture/` (`guitar.flac`, `drums.flac`, `beats.json`, `song.alphatex`). Modificat: `progress.md`.
+- Dependențe: nicio schimbare.
+- Poarta: pytest 35 passed (cu slow); ruff check + format OK; fixture determinist (hash-uri identice la a doua rulare), 44,1 kHz stereo PCM_24, 180,51 s, bătăi strict crescătoare 100→129,9 BPM, 86 măsuri alphaTex cu suma duratelor corectă, onset-uri aliniate cu grila. Verificator Sonnet: PASS.
+- Decizii: excitația Karplus-Strong e zgomot integrat de două ori și detrendat (zgomotul uniform simplu dădea vârf FFT pe armonice); documentat în docstring. Fixture-ul nu e ignorat de git (~11,6 MB).
+- Rămas: utilizatorul ascultă fixture-ul și confirmă (chitară + metronom).
 - Commit: — (în așteptare)

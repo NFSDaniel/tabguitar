@@ -7,3 +7,6 @@ build/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+
+# Regenerable sync fixture audio (python scripts/make_sync_fixture.py)
+spikes/sync/public/fixture/*.flac

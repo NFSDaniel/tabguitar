@@ -1,0 +1,20 @@
+<Configuration>
+  <VGpu>Disable</VGpu>
+  <Networking>Disable</Networking>
+  <MemoryInMB>8192</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\Users\Daniel\Claude Code\aplicatie chitara\spikes\packaging\dist\spike_worker</HostFolder>
+      <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\dist</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\Users\Daniel\Claude Code\aplicatie chitara\spikes\packaging\sandbox_out</HostFolder>
+      <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\out</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -ExecutionPolicy Bypass -File C:\Users\WDAGUtilityAccount\Desktop\dist\run_in_sandbox.ps1</Command>
+  </LogonCommand>
+</Configuration>

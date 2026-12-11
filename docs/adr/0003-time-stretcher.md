@@ -1,6 +1,6 @@
 # ADR-0003: Time stretcher: Signalsmith Stretch
 
-- Status: accepted (spike B, step 5), pending the user's listening confirmation
+- Status: accepted (spike B, step 5; confirmed by the user's listening test)
 - Date: 2026-12-11
 
 ## Context

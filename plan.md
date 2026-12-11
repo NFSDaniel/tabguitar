@@ -97,22 +97,22 @@ Un pas e gata doar când toate condițiile de mai jos sunt adevărate, **verific
 
 | Domeniu | Decizie | Motiv |
 |---|---|---|
-| Mediu Python | Python 3.11 + **uv** + `uv.lock` | Build reproductibil și conflicte de versiuni vizibile imediat. |
+| Mediu Python | Python 3.11 + **uv** + `uv.lock`. Rezolvat și verificat: torch 2.15.0+cpu, torchaudio 2.11.1+cpu, numpy 2.4.6, onnxruntime 1.32.0, beat_this fixat pe commit (ADR-0001). `uv` nu e în PATH: se rulează `python -m uv` | Build reproductibil și conflicte de versiuni vizibile imediat. |
 | Separare | Demucs `htdemucs_6s`, apelat direct prin `get_model` + `apply_model` (fără CLI-ul demucs, fără citire audio prin torchaudio) | Are pistă de chitară dedicată. Evităm partea de I/O din torchaudio, aflată în curs de abandonare. |
-| Transcriere | Basic Pitch, **doar backend ONNX** (fără TensorFlow) | TensorFlow ar adăuga ~1 GB la build și e greu de împachetat. |
+| Transcriere | Basic Pitch 0.4.0, **doar backend ONNX** (fără TensorFlow; `tensorflow` eliminat prin `override-dependencies`, `uv pip check` raportează o singură incompatibilitate așteptată) (ADR-0001) | TensorFlow ar adăuga ~1 GB la build și e greu de împachetat. |
 | Ritm | beat_this, postprocesare `minimal` (fără madmom, fără DBN), checkpoint local | madmom e greu de instalat și de împachetat. |
-| Citire/scriere audio | `soundfile` (libsndfile: mp3/wav/flac/ogg) + `soxr` pentru reeșantionare. **Fără FFmpeg.** | Scăpăm de un binar de ~100 MB și de întrebarea de licență GPL. Se confirmă la Pasul 1. |
+| Citire/scriere audio | `soundfile` (libsndfile: mp3/wav/flac/ogg) + `soxr` pentru reeșantionare. **Fără FFmpeg** (confirmat la Pasul 1: libsndfile 1.2.2 scrie și citește MP3, ADR-0001). | Scăpăm de un binar de ~100 MB și de întrebarea de licență GPL. |
 | Format pe disc | FLAC 24-bit, 44.1 kHz, stereo | Fără pierderi, fără întârziere de encoder, aceleași eșantioane pentru analiză și pentru player. |
 | Modele AI | Descărcate la **build** de `scripts/fetch_models.py` (cu verificare sha256) în `models/`. Nu stau în git. La rulare se încarcă doar de pe cale locală. | Instalare și rulare complet offline. |
 | Procese | UI (`TabStudio.exe`) + worker (`tabstudio-worker.exe`, același CLI). Procesul UI **nu importă torch**. | UI pornește repede și rămâne fluid. Anularea înseamnă oprirea worker-ului. Un crash în AI nu dărâmă interfața. |
-| Punte Python ↔ UI | Server HTTP local (Starlette + uvicorn) pe `127.0.0.1`, port aleator, token. pywebview doar deschide fereastra. | Audio-ul nu trece prin puntea JSON. Interfața se poate dezvolta și în Chrome. Header-ele COOP/COEP sunt posibile. |
+| Punte Python ↔ UI | Server HTTP local (Starlette + uvicorn) pe `127.0.0.1`, port aleator, token. pywebview doar deschide fereastra. | Audio-ul nu trece prin puntea JSON. Interfața se poate dezvolta și în Chrome. Header-ele COOP/COEP sunt posibile. **Confirmat** în Spike B: `crossOriginIsolated === true`, worklet + WASM + alphaTab funcționează pe același origin (ADR-0005). Cerințe: totul vine de la același server (fără CDN), iar CSP-ul nu interzice `unsafe-eval` / `wasm-unsafe-eval` (ADR-0003, ADR-0005). |
 | Frontend | Vite + React + TypeScript strict. Fără biblioteci UI. | Rapid și ușor. |
-| Randare TAB | alphaTab, versiune fixată la Spike B, cu **player-ul alphaTab dezactivat** | Ceasul audio e al nostru. |
-| Sincronizare | Un singur ceas: poziția din sursă raportată de AudioWorklet. **Harta de bătăi** e sursa de adevăr. Cursorul e calculat de noi. | Elimină deriva dintre ceasuri. |
-| Viteză | Un singur AudioWorklet: mixează pistele, apoi trece suma printr-**un singur** stretcher. Viteze discrete 0.5 / 0.75 / 1.0. Stretcher-ul (Signalsmith Stretch vs SoundTouch) se alege la Spike B. | Pistele rămân aliniate la eșantion. Costul de procesor e cel al unei singure piste. |
+| Randare TAB | alphaTab **`@coderline/alphatab` 1.9.0** (MPL-2.0), cu **player-ul alphaTab dezactivat** (ADR-0004) | Ceasul audio e al nostru. |
+| Sincronizare | Un singur ceas: poziția din sursă raportată de AudioWorklet. **Harta de bătăi** e sursa de adevăr. Cursorul e calculat de noi, **nu** prin `syncPoints` din alphaTab, care vrea să dețină redarea (ADR-0004). | Elimină deriva dintre ceasuri. |
+| Viteză | Un singur AudioWorklet: mixează pistele, apoi trece suma printr-**un singur** stretcher. Viteze discrete 0.5 / 0.75 / 1.0. Stretcher = **Signalsmith Stretch** (`signalsmith-stretch` 1.3.2, WASM, MIT), ocolit la exact 1.0x. Fișierul MIT se copiază în repo (nu se citește din `node_modules`). SoundTouch a fost respins: jitter de ±14 ms std la 0.5x, nu poate ține cursorul pe bătaie (ADR-0003). | Pistele rămân aliniate la eșantion. Costul de procesor e cel al unei singure piste. |
 | Mixer | guitar, vocals, bass, drums, rest (pian + other), click (metronom, implicit pe mute) | Pista de pian din 6s e slabă, deci intră în „rest”. |
 | Bibliotecă | SQLite = index care se poate reconstrui din folderele melodiilor (song.json e sursa de adevăr). | O singură sursă de adevăr. |
-| Împachetare | PyInstaller `--onedir`, 2 exe care împart bibliotecile (Planul B: Python portabil; decizia vine la Spike A) + Inno Setup **per utilizator** (fără admin) | `--onefile` ar extrage 1,5 GB la fiecare pornire. Instalarea fără admin e mai simplă pentru prieten. |
+| Împachetare | PyInstaller `--onedir`, 2 exe care împart bibliotecile, **confirmat în Windows Sandbox, offline; Planul B nu e necesar** (ADR-0002). `dist` ≈ 1,3 GB. Installer-ul trebuie să includă `vcruntime140_threads.dll` (lipsește pe un Windows curat; `torch_cpu.dll` o importă). Inno Setup **per utilizator** (fără admin) | `--onefile` ar extrage 1,5 GB la fiecare pornire. Instalarea fără admin e mai simplă pentru prieten. |
 | Limba interfeței | Engleză în MVP, textele centralizate în `src/i18n/en.ts` (româna e în backlog) | Portofoliu. Decizie deschisă: utilizatorul o poate schimba. |
 | Licența repo-ului | MIT (de confirmat de utilizator) | — |
 
@@ -318,10 +318,14 @@ Comanda: `tabstudio process <fișier> --json-progress [--tuning standard|eb|drop
 - `AudioContext({sampleRate: 44100, latencyHint: "interactive"})`, cu `resume()` la primul Play.
 - La încărcare: `fetch` → `decodeAudioData` → `Float32Array` pe fiecare canal → transfer spre worklet. Toate pistele au aceeași lungime (cele mai scurte se completează cu zero).
 - Worklet-ul ține: `srcPos` (în frame-uri sursă), `playing`, `speed`, `gains[]`. Pe fiecare bloc audio: Σ(pistă × câștig) → stretcher → ieșire.
-- Worklet-ul raportează `{srcPosAudible, contextTime}` la ~20 ms, unde `srcPosAudible = srcPosConsumat − latențaStretcher` (în frame-uri sursă). **Formula exactă se fixează în Spike B.**
-- Ceasul pe firul principal: `songTime = srcPosAudible/44100 + (acum − contextTime)·speed − (outputLatency + baseLatency)·speed + latency_offset_ms/1000`.
+- Worklet-ul raportează `{srcPosAudible, contextTime, speed, playing}` la fiecare 7 blocuri (~20 ms) (ADR-0004). `srcPosAudible` (în frame-uri sursă, 44,1 kHz) se calculează astfel (ADR-0004, §3):
+  - la 1.0x (stretcher ocolit): `srcPosAudible = srcPos`;
+  - cu Signalsmith: ieșirea întârzie cu o valoare **constantă de ~61 ms** de timp de ieșire, la toate vitezele (eroare medie 60,8 / 61,3 / 61,4 ms la 0.5 / 0.75 / 1.0x, std 0,4 ms), deci **`srcPosAudible = srcPos − viteză · 2680`** (2680 de cadre = 60,8 ms). După corecție: eroare medie 0,03..0,66 ms, std ~0,35 ms, derivă −0,01 ms/min pe 3 minute (ADR-0004, ADR-0003);
+  - Signalsmith primește la fiecare bloc fereastra `[end − bufLen, end)`, cu `end = round(srcPos) + inputLatency` (`seek` + `process`); preset implicit: bloc 120 ms (60 ms latență de intrare + 60 ms de ieșire), nu presetul `cheaper` (ADR-0003).
+- Ceasul pe firul principal: `songTime = srcPosAudible/44100 + (acum − contextTime − (outputLatency + baseLatency))·speed + latency_offset_ms/1000`, unde `acum` = `AudioContext.currentTime` interpolat cu `performance.now()` între salturile cuantei de randare (limitat la 50 ms) (ADR-0004). Măsurat în pane: panta ceasului 0.501 / 0.4996 s/s la 0.5x, fără pași înapoi, ceas înghețat în pauză.
 - **Reguli pentru câștig:** dacă există cel puțin un Solo, câștigul efectiv e `vol` pentru pistele pe Solo și 0 pentru celelalte. Altfel, câștigul e 0 pentru pistele pe Mute și `vol` pentru restul. Pista click pornește pe Mute.
-- **Seek:** mesaj spre worklet care resetează starea stretcher-ului.
+- **Seek:** mesaj spre worklet care resetează starea stretcher-ului (`reset()`); primele ~60 ms după seek sunt un scurt fade-in (ADR-0004). La pauză se raportează `srcPos` (ceasul sare ~60 ms·viteză înainte), iar la reluare apare un pas minuscul înapoi (~20 ms) până la primul raport „playing”; soluție: se ignoră rapoartele mai vechi decât ultimul mesaj `play` (ADR-0004, puncte deschise).
+- **Supraveghere de securitate pentru motor** (ADR-0003, ADR-0005): worklet-ul compilează WASM și folosește `new Function`; răspunsurile poartă COOP/COEP/CORP (§4.6), iar un CSP, dacă se adaugă, trebuie să permită `'unsafe-eval'` / `'wasm-unsafe-eval'` pentru origin-ul aplicației. Orice resursă (fonturi, worklet, WASM, alphaTab) vine de la același server (`require-corp`). `/media` nu cere `Range`, fiindcă fișierele se încarcă întregi (ADR-0005).
 
 **Cursorul** (funcții pure în `frontend/src/sync/`, testate cu vitest):
 - `timeToTick(beatMap, t)`:
@@ -331,7 +335,14 @@ Comanda: `tabstudio process <fișier> --json-progress [--tuning standard|eb|drop
 - `tickToCursor(beatBounds, tick)`:
   - caută beat-urile alphaTab vecine după tick și interpolează `x`;
   - dacă beat-ul următor e pe alt rând, interpolează până la capătul barei.
-- `beatBounds` se construiește după randare din `boundsLookup`. Sursa tick-ului se fixează în Spike B, de exemplu `beat.absolutePlaybackStart`.
+- `beatBounds` se construiește după randare din `boundsLookup`. **Sursa tick-ului este `beat.absolutePlaybackStart`** (ADR-0004): după `api.tex(...)` cu `staveProfile: Tab`, `boundsLookup.staffSystems[].bars[].bars[0].beats[]` dă un `BeatBounds` per beat alphaTex; `absolutePlaybackStart` e 0 la primul beat și 480 / 960 pentru optimi / pătrimi; x = `onNotesX`; geometria rândului vine din staff system. Click pe TAB: `lookup.getBeatAtPos(x, y)` + `tickToTime`.
+- **Indexul bătăii din harta de bătăi = indexul pătrimii din partitură** (ADR-0004): `beat_map.beats` începe la prima bătaie a măsurii 0 și se întinde până la sfârșitul ultimei măsuri; pipeline-ul real extrapolează (fixture-ul se oprește pe ultimul downbeat, deci acolo ultima jumătate de bătaie e limitată la capăt). Pătrimile din harta de bătăi nu coincid 1:1 cu beat-urile alphaTab (fixture: 344 de pătrimi → 667 de beat-uri randate), de aceea `tickToCursor` caută după tick.
+- **Tempo-ul din antetul alphaTex nu contează pentru sincronizare** (`\tempo` e informativ): tick-urile sunt pe pătrimi (960), iar timpul real vine din harta de bătăi (ADR-0004).
+
+**Subsetul alphaTex verificat în Spike B** (alphaTab 1.9.0; `spikes/sync/public/fixture/song.alphatex` este fișierul de referință, ADR-0004; Pasul 17 nu folosește nimic în afara lui):
+- antet: `\title "…"`, `\artist "…"`, `\tempo N`, `\tuning e4 b3 g3 d3 a2 e2`, apoi o linie `.`;
+- notă: `fret.coardă.durată` (de exemplu `5.6.8`); acord: `(fret.coardă fret.coardă).durată` (de exemplu `(0.6 2.5).8`); pauză: `r.durată`; bară de măsură: `|`;
+- fixture-ul folosește doar duratele `4` și `8`. Sintaxa pentru restul valorilor `dur16` permise (1, 2, 3, 6, 12, 16) **nu e acoperită de fixture** și se verifică la Pasul 17, înainte de a intra în golden.
 - Cursorul e un element DOM mutat cu `transform` din `requestAnimationFrame`, **fără state React**.
 - **Auto-scroll:** rândul curent stă la ~30% de sus. Dacă utilizatorul face scroll manual, auto-scroll-ul se suspendă 3 secunde.
 
@@ -563,6 +574,7 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
 - **Teste (slow):**
   - pe o melodie Karplus-Strong curată, F1 pe note (mir_eval, onset ±50 ms, înălțime exactă) ≥ 0.8;
   - `"tensorflow" not in sys.modules`.
+- **Poarta (în plus):** se **profilează** durata Basic Pitch: pe 10 s de audio a durat 9,5–22,2 s în Sandbox (22,2 s la prima rulare, 9,5 s la a doua, încălzirea cache-urilor ONNX/numba) și e cea mai lungă etapă pe un clip scurt (ADR-0002). Rezultatul (timp pe fereastră de `predict()`, efectul încălzirii) intră în `progress.md`; se caută o accelerare doar dacă durata totală a unei melodii de 4 minute depășește bugetul de 3–20 de minute din §1.
 
 #### Pasul 12: `cleanup.py` (rapid, pur)
 - **Executant:** Haiku.
@@ -635,11 +647,11 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
 - **Teste:** fișier de referință (golden) pentru o melodie mică construită de mână.
 
 #### Pasul 17: `alphatex.py`
-- **Executant:** Haiku.
-- **Context de citit:** §4.4, ADR-0004, `spikes/sync/public/fixture/song.alphatex`.
-- **Specificație:** `to_alphatex(song) -> str`, folosind **doar** subsetul fixat în Spike B. Antetul conține titlul, artistul, tempo-ul median și acordajul. Fiecare eveniment produce exact un beat.
+- **Executant:** Haiku (Sonnet verifică sintaxa duratelor cu punct, vezi mai jos).
+- **Context de citit:** §4.4, §4.7 (subsetul alphaTex), ADR-0004, `spikes/sync/public/fixture/song.alphatex`.
+- **Specificație:** `to_alphatex(song) -> str`, folosind **doar** subsetul verificat în Spike B și descris în §4.7 (antet `\title`/`\artist`/`\tempo`/`\tuning` + `.`, note `fret.coardă.durată`, acorduri `(…).durată`, pauze `r.durată`, bare `|`) (ADR-0004). Antetul conține titlul, artistul, tempo-ul median și acordajul (tempo-ul e informativ, nu influențează sincronizarea). Fiecare eveniment produce exact un beat. Coarda din alphaTex e cea din §4.4 (1 = subțire … 6 = gros), ca în fixture. Sintaxa duratelor cu punct (`dur16` 3, 6, 12) și a lui 1, 2, 16 nu e în fixture: **Sonnet o verifică** randând un exemplu în alphaTab 1.9.0 (numărul de beat-uri randate = numărul de evenimente) înainte de a o fixa în golden. Fixture-ul din Pasul 3 devine golden pentru frazele deja acoperite.
 - **Teste:**
-  - fișier de referință (golden);
+  - fișier de referință (golden), inclusiv `spikes/sync/public/fixture/song.alphatex` ca sursă pentru frazele din subset;
   - numărul de beat-uri alphaTex = numărul de evenimente;
   - titluri cu ghilimele și diacritice sunt escapate corect.
 
@@ -687,12 +699,15 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
   - (a) Trei fixture-uri sintetice (note curate, riff cu power chord-uri distorsionat, rampă de tempo). Se măsoară: F1 pe note, F1 pe bătăi, acuratețea coardă/fret.
   - (b) Un subset GuitarSet (licență CC BY 4.0, descărcat în timpul dezvoltării). Algoritmul de fretboard primește notele corecte și se măsoară acuratețea coardă/fret față de adnotări.
   - (c) 1–2 melodii reale alese de utilizator. Ascultați `guitar.flac`, comparați TAB-ul ASCII cu un TAB cunoscut și treceți observațiile într-un checklist.
+  - **Atenție, fixture-ul sintetic nu măsoară separarea:** stem-ul `guitar` al fixture-ului sintetic Karplus-Strong e aproape mut (RMS 0,00013), pentru că Demucs pune aproape toată energia pe `bass` (RMS 0,476) (ADR-0002). Cifrele din (a) arată corectitudinea algoritmilor din aval, **nu** calitatea transcrierii pe chitară reală. Evaluarea calității cere obligatoriu și audio real de chitară, adică (b) și (c). Tot aici se reevaluează calitatea Signalsmith pe chitară distorsionată reală, la 0.5x și 0.75x (ADR-0003).
 - **Praguri inițiale** (le confirmă utilizatorul după prima măsurătoare):
   - fixture curat: F1 pe note ≥ 0.9;
   - fixture distorsionat: F1 pe note ≥ 0.7;
   - beat F ≥ 0.9.
 - **Poarta:**
-  - `evaluation.md` conține tabelul cu valorile de referință (baseline);
+  - `evaluation.md` conține tabelul cu valorile de referință (baseline), cu **sursa** fiecărui rând (sintetic / GuitarSet / melodie reală) și o notă explicită că rândurile sintetice nu validează separarea;
+  - cel puțin o melodie reală cu chitară (c) a fost procesată cu `guitar` și cu `guitar+other`, iar `guitar.flac` a fost ascultat de utilizator și nu e mut; dacă stem-ul e aproape mut, rezultatul se notează ca eșec de separare, nu ca scor de transcriere;
+  - utilizatorul a ascultat o secvență de chitară reală la 0.5x și 0.75x și a notat dacă calitatea Signalsmith e acceptabilă (în caz contrar, se revine la decizia din ADR-0003);
   - testul de regresie pică dacă oricare valoare scade cu mai mult de 0.02;
   - utilizatorul a rulat `python -m tabstudio process <melodie> --print` și a acceptat rezultatul ca punct de plecare.
 
@@ -739,6 +754,7 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
   - pornește serverul și deschide fereastra pywebview „TabStudio” (minimum 1100×700, fundal `#141113`, `gui="edgechromium"`) la URL-ul cu token;
   - implementează `/api/dialog/open-audio` (filtru mp3/wav/flac/ogg) și `/api/export`.
 - **Teste:** compunerea URL-ului și a filtrelor. Restul se verifică manual, după checklist-ul din progress.md.
+- **Verificare manuală în plus** (ADR-0005): în WebView2, nu doar în Chrome, `crossOriginIsolated === true`, `AudioContext` la 44,1 kHz funcționează, iar worklet-ul cu WASM se încarcă (spike-ul a rulat într-un pane Chromium și în browserul utilizatorului, nu în pywebview).
 
 #### Pasul 26: Scheletul frontend-ului
 - **Executant:** Haiku.
@@ -757,21 +773,27 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
 - **Context de citit:** §4.7, ADR-0004.
 - **Specificație:**
   - alphaTab cu plugin-ul de Vite: afișare doar TAB, culori dark, player dezactivat, încărcare lazy;
+  - alphaTab 1.9.0, `staveProfile: Tab`;
   - încarcă `/media/<id>/song.alphatex`;
-  - după randare, construiește `beatBounds`;
+  - după randare, construiește `beatBounds` din `boundsLookup`, cu tick = `beat.absolutePlaybackStart` (ADR-0004);
   - verifică invariantul „numărul de beat-uri alphaTab = numărul de evenimente”; dacă nu se respectă, afișează o eroare vizibilă.
 - **Teste:** `buildBeatBounds` pe date simulate.
 
 #### Pasul 28: Motorul audio
 - **Executant:** Sonnet (port din Spike B).
-- **Context de citit:** §4.7, ADR-0003, ADR-0004, `spikes/sync/src/*`.
+- **Context de citit:** §4.7, ADR-0003, ADR-0004, ADR-0005, `spikes/sync/src/*`.
 - **Specificație:** `audio/engine.ts` + `audio/engine.worklet.ts` cu metodele `load(stems)`, `play()`, `pause()`, `seek(sec)`, `setSpeed(s)`, `setTrack(name, {vol, mute, solo})` și evenimentul `onClock`.
+  - Stretcher-ul: **fișierul Signalsmith (MIT) se copiază în repo** (folder de fixat la acest pas, cu notița de licență trecută la `THIRD_PARTY_NOTICES.md`); nu se citește din `node_modules` și nu se extrage textul cu `new Function` din pachet, cum făcea spike-ul (ADR-0003). Motivul: pachetul npm expune doar un nod bazat pe buffer, care își deține intrările și nu permite mixarea pistelor în worklet.
+  - Bypass exact la 1.0x; preset implicit cu bloc de 120 ms; seek = `reset()` (ADR-0003, ADR-0004).
+  - `srcPosAudible = srcPos − viteză · 2680` cu Signalsmith și `= srcPos` la 1.0x, raport la fiecare 7 blocuri (~20 ms), `songTime` ca în §4.7 (ADR-0004). Constanta 2680 are un test de regresie: banc offline cu `OfflineAudioContext` pe pista de click (metoda din `spikes/sync/src/bench.ts`), eroarea medie sub 1 ms.
+  - Rapoartele mai vechi decât ultimul `play` se ignoră (pasul înapoi de ~20 ms la reluare, ADR-0004).
+  - Aplicația servește worklet-ul și WASM-ul de la același origin; fără CSP care interzice `unsafe-eval` / `wasm-unsafe-eval` (ADR-0003, ADR-0005).
 - **Teste:** regulile Mute/Solo și estimatorul de ceas (funcții pure).
 
 #### Pasul 29: Cursorul și auto-scroll-ul
 - **Executant:** Sonnet (port din Spike B).
-- **Specificație:** §4.7. Bucla requestAnimationFrame, auto-scroll-ul cu suspendare la scroll manual, click pe beat → seek.
-- **Teste:** funcțiile din `sync/`, copiate împreună cu testele lor din Spike B.
+- **Specificație:** §4.7. Bucla requestAnimationFrame, auto-scroll-ul cu suspendare la scroll manual, click pe beat → seek (`lookup.getBeatAtPos(x, y)` + `tickToTime`). Cursorul propriu, nu `syncPoints` (ADR-0004). Sursa tick-ului: `beat.absolutePlaybackStart`; indexul bătăii din `beat_map` = indexul pătrimii din partitură, deci harta începe la prima bătaie a măsurii 0 (ADR-0004).
+- **Teste:** funcțiile din `sync/`, copiate împreună cu testele lor din Spike B (18 teste vitest în spike, dintre care 16 pentru `sync.ts`: rampă de tempo, capete, schimbare de rând, ADR-0004).
 
 #### Pasul 30: Bara de transport
 - **Executant:** Haiku.
@@ -824,9 +846,13 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
 - **Executant:** Sonnet.
 - **Context de citit:** ADR-0002, `spikes/packaging/*`.
 - **Specificație:**
-  - `packaging/tabstudio.spec` cu două exe-uri (`TabStudio.exe` fără consolă, `tabstudio-worker.exe` cu consolă) care împart același `COLLECT`, plus `frontend/dist` și `models/`. Sau varianta Planului B, dacă așa a decis ADR-0002;
+  - `packaging/tabstudio.spec` cu două exe-uri (`TabStudio.exe` fără consolă, `tabstudio-worker.exe` cu consolă) care împart același `COLLECT`, plus `frontend/dist` și `models/`. Planul B nu e necesar (ADR-0002); se pornește de la `spikes/packaging/spike.spec`;
+  - din spike, obligatoriu: `collect_data_files` + `collect_dynamic_libs` pentru librosa, lazy_loader, resampy, demucs, beat_this, basic_pitch, pretty_midi, soundfile, soxr, onnxruntime, numba, torchaudio; `collect_submodules` pentru tabstudio, librosa, demucs, beat_this, basic_pitch; `pkg_resources` ca hidden import (cere `setuptools<81`); excluderi pentru tensorboard, tensorflow, tkinter, matplotlib, IPython, pytest, sphinx, `torch.distributed._tensor`, fișierele `.lib` și `torch/include`; **`torch.testing` NU se exclude**; `multiprocessing.freeze_support()` întâi, apoi `paths.configure_runtime_env()` înainte de numba/torch (ADR-0002);
+  - **`vcruntime140_threads.dll`** se copiază din `System32` în bundle (`torch_cpu.dll` o importă; un Windows curat nu o are; fără ea, `shm.dll` din torch pică cu `WinError 126`) (ADR-0002);
+  - **deduplicarea `torch_cpu.dll`** (295 MB, apare de două ori, identic, în `_internal/` și `_internal/torch/lib/`): se investighează și se elimină copia în plus, cu verificare în Sandbox că worker-ul pornește (ADR-0002);
+  - PyInstaller nu e încă în `pyproject.toml`/`uv.lock` (rulat prin `uv run --with`): se decide aici dacă se fixează într-un grup de dependențe `packaging` (ADR-0002, care trimitea această decizie la „Pasul 38”, dar build-ul e la Pasul 37);
   - `scripts/build.ps1`: `npm ci` → `npm run build` → `uv sync` → `fetch_models` (verificarea sha) → PyInstaller.
-- **Poarta:** `dist` rulează local de la cap la coadă; dimensiunea e notată.
+- **Poarta:** `dist` rulează local de la cap la coadă; dimensiunea e notată (referință din spike: 1,3 GB, din care ~1,2 GB `_internal` și 130 MB modele; pornire la rece ~10 s până la `import_core`, vârf de memorie ~1,26 GB, ADR-0002); worker-ul rulează cu doar `<folderul exe>\models` și un `%LOCALAPPDATA%` scriptibil.
 
 #### Pasul 38: Installer-ul
 - **Executant:** Sonnet.
@@ -834,6 +860,7 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
   - `PrivilegesRequired=lowest`, instalare în `{localappdata}\Programs\TabStudio`;
   - iconiță pe Desktop (bifată implicit), intrare în meniul Start, dezinstalare;
   - verifică WebView2 în registry și, dacă lipsește, rulează installer-ul standalone inclus;
+  - include `vcruntime140_threads.dll` (sau redistributabilul VC++): fără ea, worker-ul nu pornește pe un Windows curat (ADR-0002); `dist` de ~1,3 GB (cu `torch_cpu.dll` de 295 MB deduplicat la Pasul 37) determină dimensiunea installer-ului, care se notează după compresie (ADR-0002);
   - la dezinstalare întreabă dacă șterge biblioteca (implicit o păstrează);
   - compresie LZMA2 ultra, solid.
 
@@ -882,12 +909,19 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
 
 | Risc | Unde se verifică | Plan de rezervă |
 |---|---|---|
-| Versiuni incompatibile (demucs, torchaudio, numpy, basic-pitch) | Pasul 1 | Fixare pe versiuni mai vechi. Fork demucs (codul are licență MIT). |
-| libsndfile nu decodează MP3 | Pasul 1 | FFmpeg revine în plan (build LGPL). |
-| PyInstaller + torch/librosa/numba | Spike A (Pasul 4) | Planul B: Python portabil. |
-| Stretcher slab la 0.5x, sau derivă | Spike B (Pasul 5) | Celălalt stretcher. Viteze pre-randate în backend. |
-| Cursorul alphaTab nu se poate controla | Spike B | syncPoints din alphaTab ≥ 1.5. |
-| Calitate slabă a transcrierii pe chitară distorsionată | Pasul 22 | `--guitar-source guitar+other`, ajustarea curățării, export `.gp` pentru corectare manuală. |
-| Memorie (decodarea pistelor în WebView, worker-ul AI) | Pașii 5, 32 | Limită de 10 minute per melodie. Int16 în worklet (backlog). |
+| ~~Versiuni incompatibile (demucs, torchaudio, numpy, basic-pitch)~~ **Închis** la Pasul 1: combinația e fixată și reproductibilă (ADR-0001) | Pasul 1 | La fiecare modificare de versiune se rulează din nou `check_env.py` și se actualizează ADR-0001. |
+| ~~libsndfile nu decodează MP3~~ **Închis** la Pasul 1: libsndfile 1.2.2 scrie și citește MP3, fără FFmpeg (ADR-0001) | Pasul 1 | — |
+| ~~PyInstaller + torch/librosa/numba~~ **Închis** la Spike A: `--onedir` funcționează offline în Windows Sandbox, Planul B nu e necesar (ADR-0002) | Spike A (Pasul 4) | — |
+| ~~Stretcher slab la 0.5x, sau derivă~~ **Închis** la Spike B: Signalsmith, derivă −0,01 ms/min la 0.5x (ADR-0003, ADR-0004). Rămâne de evaluat calitatea pe chitară reală distorsionată | Spike B (Pasul 5), calitatea la Pasul 22 | SoundTouch nu e o alternativă bună pentru sincronizare (±14 ms std la 0.5x, ADR-0003). Viteze pre-randate în backend. |
+| ~~Cursorul alphaTab nu se poate controla~~ **Închis** la Spike B: cursor propriu pe `beat.absolutePlaybackStart` (ADR-0004) | Spike B | — |
+| Calitate slabă a transcrierii pe chitară distorsionată. **Mai grav decât părea:** stem-ul `guitar` al fixture-ului sintetic e aproape mut în Demucs (energia merge pe `bass`), deci niciun scor sintetic nu validează separarea (ADR-0002) | Pasul 22, cu audio real | `--guitar-source guitar+other`, ajustarea curățării, export `.gp` pentru corectare manuală. |
+| **Nou:** Basic Pitch lent: 9,5–22,2 s pe 10 s de audio, cea mai lungă etapă pe un clip scurt (ADR-0002) | Pasul 11 (profilare) | Se măsoară pe o melodie întreagă; se analizează `predict()` pe ferestre; se acceptă dacă rămâne în 3–20 de minute pe melodie (§1). |
+| **Nou:** dimensiunea `dist` ≈ 1,3 GB și installer mare; `torch_cpu.dll` (295 MB) apare de două ori (ADR-0002) | Pașii 37–38 | Deduplicare; excluderi suplimentare în spec; măsurare după LZMA2. |
+| **Nou:** `vcruntime140_threads.dll` lipsește pe un Windows curat și blochează pornirea (ADR-0002) | Pașii 37–39 (Sandbox) | Inclusă în bundle/installer sau VC++ redistributable. |
+| **Nou:** worklet-ul cere `new Function` și compilare WASM; un CSP restrictiv sau o resursă de pe alt origin (COEP `require-corp`) strică redarea (ADR-0003, ADR-0005) | Pașii 23, 25, 28 | CSP cu `'unsafe-eval'` / `'wasm-unsafe-eval'` doar pentru origin-ul aplicației; toate resursele pe același server. |
+| **Nou:** comportamentul în pywebview/WebView2 netestat: spike-ul a rulat într-un pane Chromium și în browserul utilizatorului (ADR-0005) | Pasul 25, apoi 32 | Verificare manuală a `crossOriginIsolated` și a worklet-ului în WebView2; dacă nu funcționează, se evaluează alt mod de încărcare. |
+| **Nou:** ceasul are un pas minuscul înapoi (~20 ms) la reluarea după pauză; după seek, primele ~60 ms sunt un fade-in (ADR-0004) | Pașii 28, 32 | Ignorarea rapoartelor mai vechi decât ultimul `play`. |
+| **Nou:** `beat_map` real trebuie să înceapă la prima bătaie a măsurii 0 și să acopere ultima măsură, altfel cursorul se decalează (ADR-0004) | Pașii 13, 14, 29 | Test care verifică alinierea indexului pătrimii cu partitura. |
+| Memorie (decodarea pistelor în WebView, worker-ul AI). Vârful măsurat al worker-ului pe 10 s: 1,16–1,26 GB (ADR-0002); minimul declarat e 8 GB | Pașii 10, 32 | Limită de 10 minute per melodie. Int16 în worklet (backlog). |
 | Antivirus / SmartScreen | Pasul 39 | Notă în README. Bootloader PyInstaller compilat local. Semnare (backlog). |
 | WebView2 lipsă (Windows 10 / LTSC) | Pasul 38 | Installer-ul standalone inclus. |

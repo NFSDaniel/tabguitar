@@ -4,10 +4,10 @@
 
 ## Stare curentă
 
-- **Pasul curent:** 5. Spike B, sincronizarea: **terminat; utilizatorul a confirmat auditiv (0.5x/0.75x/1x, TAB-ul și cursorul merg bine)**; în așteptarea commit-ului. Pasul 6 nu a început.
-- **Ultimul pas comis:** 4 (ec67991). Pașii 1-4 confirmați.
+- **Pasul curent:** 7. `song_model.py` (Faza 1, Backend CLI). Pasul 6 (retrospectiva Fazei 0) e făcut: `plan.md` actualizat cu ADR-0001..0005, numărul și ordinea pașilor neschimbate (42); în așteptarea aprobării utilizatorului pentru `plan.md` (poarta Pasului 6) și a commit-ului.
+- **Ultimul pas comis:** 5 (4adbb4f). Pașii 1-5 confirmați. Pasul 6: necomis.
 - **Spike B (Pasul 5), rezultate automate:** `spikes/sync/` (Vite + TS vanilla, alphaTab 1.9.0, signalsmith-stretch 1.3.2, @soundtouchjs/core 2.1.1). Un singur worklet: piste → câștiguri → Σ → UN stretcher. **Ales: Signalsmith Stretch** ([ADR-0003](docs/adr/0003-time-stretcher.md)). Bench offline pe tot fixture-ul (337 clicks): eroare de poziție 0.03 ms medie / 0.33 ms std la 0.5x, derivă −0.01 ms/min; SoundTouch ±14 ms std (nu poate ține cursorul pe bătaie). Formula `srcPosAudible` și sursa tick-ului (`beat.absolutePlaybackStart`) în [ADR-0004](docs/adr/0004-cursor-sync.md); serverul local confirmat tehnic (COOP/COEP, `crossOriginIsolated`) în [ADR-0005](docs/adr/0005-local-http-server.md). CPU ≈ 6,7% dintr-un nucleu (0.5x, 2 piste); heap JS firul principal ≈ 87 MB, piste în worklet ≈ 127 MB (memoria procesului WebView nu s-a putut măsura din pagină). vitest: 18 teste.
-- **Nerezolvat la Pasul 5:** (confirmarea auditivă s-a făcut, în rezumat: „se aude bine, merg 0.5/0.75/1x, merge TAB-ul și linia”; valoarea de calibrare și preferința Signalsmith/SoundTouch nu au fost notate) calitatea Signalsmith pe chitară reală distorsionată (fixture-ul e Karplus-Strong sintetic) se reevaluează la Pasul 22; WebView2/pywebview netestat (pașii 23-27).
+- **Nerezolvat din Faza 0:** (confirmarea auditivă a Pasului 5 s-a făcut, în rezumat: „se aude bine, merg 0.5/0.75/1x, merge TAB-ul și linia”; valoarea de calibrare și preferința Signalsmith/SoundTouch nu au fost notate) calitatea Signalsmith pe chitară reală distorsionată (fixture-ul e Karplus-Strong sintetic) se reevaluează la Pasul 22 (criteriu adăugat în plan); WebView2/pywebview netestat (de verificat la Pasul 25, plan §5).
 - **Comenzi spike B** (din `spikes/sync/`): `npm run dev` (http://127.0.0.1:5174/, bench la `/bench.html`), `npm test`, `npm run typecheck`, `npm run build`. `npm run dev` copiază fontul Bravura în `public/font/` (ignorat de git).
 - **Spike A (Pasul 4):** PyInstaller `--onedir`, [ADR-0002](docs/adr/0002-packaging.md). `dist` 1,3 GB, pornire la rece ~10 s, vârf memorie ≈ 1,26 GB. Necesar: `vcruntime140_threads.dll`; nu exclude `torch.testing`.
 - **Sintetic (Pasul 3):** `python -m uv run --project backend python scripts/make_sync_fixture.py` regenerează fixture-ul (`*.flac` ignorate de git).
@@ -22,12 +22,14 @@
 - **Probleme cunoscute / datorii:**
   - (din Pașii 1-4) avertismente inofensive la Basic Pitch/resampy; torch ≥ 2.6 `weights_only` rezolvat cu `safe_globals`; pytest din rădăcină arată `PytestUnknownMarkWarning`; `fetch_models.py` poate lăsa `*.tmp`; stem-ul `guitar` din fixture sintetic e aproape mut în Demucs; `torch_cpu.dll` dublat în dist (~295 MB); Basic Pitch lent (9-22 s / 10 s audio); PyInstaller nefixat; licența greutăților Basic Pitch și datele de antrenare beat_this de revăzut la `THIRD_PARTY_NOTICES.md`.
   - (Spike B) Signalsmith se încarcă prin extragerea textului din `node_modules` și `new Function` în worklet: la aplicația reală se copiază fișierul MIT în repo și CSP trebuie să permită `unsafe-eval`/`wasm-unsafe-eval`. La reluarea după pauză ceasul face un pas înapoi minuscul (~20 ms). Fixture-ul se termină pe ultimul downbeat, deci ultima jumătate de bătaie e „prinsă” la capăt (pipeline-ul real extrapolează).
-- **Decizii deschise (le decide utilizatorul):** niciuna.
+- **Decizii deschise (le decide utilizatorul):** niciuna reală. Note de la Pasul 6: (1) ADR-0002 trimite decizia „PyInstaller în `pyproject`” și deduplicarea `torch_cpu.dll` la „Pasul 38”, dar build-ul e la Pasul 37; în `plan.md` sunt la Pasul 37 (installer-ul rămâne la 38). (2) ADR-0003 și ADR-0004 au încă statusul „pending the user's listening confirmation”, deși confirmarea s-a făcut; de rescris la prima ocazie. (3) Sintaxa alphaTex pentru durate cu punct (`dur16` 3, 6, 12) nu e acoperită de fixture; se verifică la Pasul 17 (plan §4.7).
 - **Pregătiri ale utilizatorului:**
   - [x] Pasul 1: acord pentru instalarea `uv`.
   - [x] Pasul 4: Windows Sandbox activat.
-  - [x] Pasul 5: ascultă spike-ul de sincronizare (checklist de mai jos), cu căști cu fir dacă se poate.
-  - [ ] Pasul 22: 1–2 melodii mp3 rock cu chitară clară + TAB-ul lor cunoscut.
+  - [ ] Pasul 22 (nu înainte): 1–2 melodii mp3 rock cu chitară clară + TAB-ul lor cunoscut. **Obligatoriu audio real de chitară**: fixture-ul sintetic nu validează separarea (plan §5, Pasul 22).
+  - [ ] Pasul 22: să asculți o secvență de chitară reală la 0.5x și 0.75x, ca să confirmi calitatea Signalsmith.
+  - [ ] Pasul 25 (la nevoie): confirmarea în WebView2 că redarea merge (o vei vedea direct în aplicație).
+  - [ ] Pașii 38-39: acces la un al doilea PC Windows curat (al prietenului).
 
 ## ADR-uri
 
@@ -39,7 +41,7 @@
 
 ## Checklist-uri manuale în curs
 
-(niciunul; Pasul 5 confirmat de utilizator)
+(niciunul; Faza 0 încheiată, în afara aprobării `plan.md` actualizat)
 
 ## Jurnal
 
@@ -89,4 +91,10 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Dependențe npm (exacte): @coderline/alphatab 1.9.0, signalsmith-stretch 1.3.2, @soundtouchjs/core 2.1.1, vite 8.4.2, vitest 5.1.2, typescript 7.0.2.
 - Poarta: vitest 18 passed; `tsc --noEmit` ok; `vite build` ok; bench offline (vezi „Stare curentă”); ceas în timp real: pantă 0.501/0.4996 s/s la 0.5x, fără pași înapoi, pauză îngheață ceasul; consolă fără erori; `crossOriginIsolated` true.
 - Decizii: Signalsmith (ADR-0003); cursor propriu + formula `srcPosAudible` (ADR-0004); server HTTP confirmat tehnic (ADR-0005).
+- Commit: — (în așteptare)
+
+### Pasul 6: Retrospectiva Fazei 0 (2026-12-11) în așteptarea aprobării utilizatorului
+- Modificat: `plan.md` (§2, §4.7, §5 Pașii 11, 17, 22, 25, 27, 28, 29, 37, 38, §7), `progress.md`. Numărul (42) și ordinea pașilor neschimbate; contractele din §4 păstrate, §4.7 completat (formula `srcPosAudible`, sursa tick-ului, subsetul alphaTex, cerințe CSP/COOP/COEP).
+- Verificare de pornire înainte: pytest not slow 34 passed; ruff curat; `npm test --prefix spikes/sync` 18 passed.
+- Decizii: Signalsmith (ADR-0003), PyInstaller `--onedir` confirmat (ADR-0002), alphaTab 1.9.0 + cursor propriu (ADR-0004), server HTTP confirmat (ADR-0005), fără FFmpeg (ADR-0001). Riscuri Spike A/B închise; riscuri noi în §7.
 - Commit: — (în așteptare)

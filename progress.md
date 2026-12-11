@@ -4,10 +4,10 @@
 
 ## Stare curentă
 
-- **Pasul curent:** 4. Spike A, împachetarea (nu a început; cere Windows Sandbox activat de utilizator)
-- **Ultimul pas trecut:** 3. Generatorul de audio sintetic (PASS, 0 iterații de reparare; necomis, așteaptă commit-ul sesiunii părinte). Rămâne de confirmat de utilizator: ascultarea fixture-ului (`spikes/sync/public/fixture/guitar.flac` + `drums.flac`) sună a chitară + metronom.
-- **Ultimul commit:** f44e863 (Pasul 2)
-- **Sintetic (Pasul 3):** `backend/tests/support/synth.py` (`karplus_strong`, `click`, `distort`, `render(spec) -> (stems{guitar,drums}, truth)`); `python -m uv run --project backend python scripts/make_sync_fixture.py` regenerează determinist fixture-ul (180,5 s, 86 măsuri, 100→130 BPM). Fișierele fixture NU sunt în `.gitignore` (guitar.flac ~10 MB): decizie la commit.
+- **Pasul curent:** 4. Spike A, împachetarea (nu a început; Windows Sandbox activat și confirmat de utilizator)
+- **Ultimul pas trecut:** 3. Generatorul de audio sintetic (PASS, 0 iterații de reparare; comis). Fixture-ul ascultat și confirmat de utilizator (sună a chitară + metronom, ușor robotizat: normal pentru Karplus-Strong).
+- **Ultimul commit:** 8614391 (Pasul 3)
+- **Sintetic (Pasul 3):** `backend/tests/support/synth.py` (`karplus_strong`, `click`, `distort`, `render(spec) -> (stems{guitar,drums}, truth)`); `python -m uv run --project backend python scripts/make_sync_fixture.py` regenerează determinist fixture-ul (180,5 s, 86 măsuri, 100→130 BPM). Fișierele `*.flac` din fixture sunt în `.gitignore` (regenerabile, verificat deterministic); `beats.json` și `song.alphatex` sunt în git.
 - **Ce funcționează:** `tabstudio.paths` (căi dev/înghețat, suprascrieri prin `TABSTUDIO_DATA_DIR` / `TABSTUDIO_MODELS_DIR`, `configure_runtime_env`), `scripts/fetch_models.py` (idempotent, sha256 fixat, manifest), `tabstudio.models` (`load_demucs`, `basic_pitch_model_path`, `load_beat_tracker`, `ModelMissingError`), toate încărcate cu rețeaua blocată. Importul `tabstudio.models` nu importă torch.
 - **Comenzi utile** (uv nu e în PATH; folosește `python -m uv`, sau adaugă `C:\Users\Daniel\AppData\Roaming\Python\Python311\Scripts` în PATH):
   - `python -m uv sync --project backend --locked`
@@ -29,7 +29,7 @@
 - **Decizii deschise (le decide utilizatorul):** niciuna.
 - **Pregătiri ale utilizatorului:**
   - [x] Pasul 1: acord pentru instalarea `uv`.
-  - [ ] Pasul 4: activarea funcției Windows „Windows Sandbox” (necesită admin și restart).
+  - [x] Pasul 4: Windows Sandbox activat, calculator repornit (confirmat).
   - [ ] Pasul 22: 1–2 melodii mp3 rock cu chitară clară + TAB-ul lor cunoscut.
 
 ## ADR-uri

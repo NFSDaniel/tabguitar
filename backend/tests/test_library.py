@@ -289,6 +289,36 @@ def test_delete_keeps_row_when_folder_removal_fails(
     with pytest.raises(PermissionError):
         library.delete("aaaa1111")
     assert library.get("aaaa1111") is not None
+    assert paths.song_dir("aaaa1111").is_dir()
+    assert not (paths.library_dir() / "aaaa1111.deleting").exists()
+
+
+def test_delete_is_refused_when_the_folder_cannot_be_renamed(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _write_song_folder(_song("aaaa1111", "Locked"))
+    library.register(_song("aaaa1111", "Locked"))
+
+    def refuse(src: str, dst: str) -> None:
+        """Fail like a directory with an open file inside."""
+        raise PermissionError(f"{src} is in use")
+
+    monkeypatch.setattr(library.os, "rename", refuse)
+    with pytest.raises(OSError, match="cannot be renamed"):
+        library.delete("aaaa1111")
+    assert folder.is_dir()
+    assert library.get("aaaa1111") is not None
+
+
+def test_rebuild_purges_leftover_deleting_folders(data_dir: Path) -> None:
+    _write_song_folder(_song("aaaa1111", "Kept"))
+    leftover = paths.library_dir() / "bbbb2222.deleting"
+    leftover.mkdir(parents=True)
+    (leftover / "song.json").write_text("{}", encoding="utf-8")
+
+    assert library.rebuild_index() == 1
+    assert not leftover.exists()
+    assert _titles(library.list_songs()) == ["Kept"]
 
 
 def test_register_rejects_bad_song_id(data_dir: Path) -> None:

@@ -13,12 +13,15 @@ never interleave a song.json read-modify-write or a rebuild with other writes.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import math
+import os
 import shutil
 import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from tabstudio import paths, song_model
@@ -32,6 +35,11 @@ MAX_SPEED = 16.0
 
 _LOCK = threading.RLock()
 _BUSY_TIMEOUT_SEC = 30.0
+logger = logging.getLogger(__name__)
+
+# A song folder is renamed to this suffix before it is removed, so a removal that fails
+# half way never leaves a folder that looks like a song. rebuild_index purges leftovers.
+TRASH_SUFFIX = ".deleting"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS songs (
@@ -204,6 +212,8 @@ def _scan_library() -> list[dict[str, Any]]:
         return []
     rows: list[dict[str, Any]] = []
     for folder in sorted(root.iterdir()):
+        if folder.name.endswith(TRASH_SUFFIX):
+            continue
         manifest = folder / "song.json"
         if not folder.is_dir() or not manifest.is_file():
             continue
@@ -298,23 +308,67 @@ def update(song_id: str, /, **fields: Any) -> bool:
             return cursor.rowcount == 1
 
 
+def _remove_folder(folder: Path) -> None:
+    """Remove a song folder by renaming it to ``*.deleting`` and then deleting the copy.
+
+    The rename fails while a file in the folder is open (on Windows), and then nothing has
+    changed. If removing the renamed folder fails, the rename is undone, so the song stays
+    intact. The original exception of the removal is raised.
+
+    Raises:
+        OSError: If the folder cannot be renamed, or its removal fails.
+    """
+    trash = folder.with_name(folder.name + TRASH_SUFFIX)
+    if trash.exists():
+        shutil.rmtree(trash)
+    try:
+        os.rename(folder, trash)
+    except PermissionError as exc:
+        raise PermissionError(f"The song folder is in use and cannot be renamed: {exc}") from exc
+    except OSError as exc:
+        raise OSError(f"The song folder cannot be renamed for deletion: {exc}") from exc
+    try:
+        shutil.rmtree(trash)
+    except OSError:
+        try:
+            os.rename(trash, folder)
+        except OSError:
+            logger.error("Song folder %s could not be restored after a failed delete", folder)
+        raise
+
+
+def _purge_trash() -> None:
+    """Remove leftover ``*.deleting`` folders. Failures are logged, not raised."""
+    root = paths.library_dir()
+    if not root.is_dir():
+        return
+    for folder in root.iterdir():
+        if folder.name.endswith(TRASH_SUFFIX) and folder.is_dir():
+            try:
+                shutil.rmtree(folder)
+            except OSError as exc:
+                logger.warning("Leftover song folder %s could not be purged: %s", folder, exc)
+
+
 def delete(song_id: str) -> bool:
     """Delete the song folder, then its index row.
 
-    The folder is removed first, so a failure leaves the row in place. A folder
-    that is already missing is not an error.
+    The folder is renamed and removed first, so a failure leaves the row in place. A
+    folder that is already missing is not an error.
 
     Returns:
         True if an index row was removed, False if the song was not indexed.
 
     Raises:
         ValueError: If ``song_id`` is not a valid song id. Nothing is removed.
+        OSError: If the folder cannot be removed (for example a file is locked). The
+            song stays indexed and its folder is restored.
     """
     _validated_id(song_id)
     folder = paths.song_dir(song_id)
     with _LOCK:
         if folder.is_dir():
-            shutil.rmtree(folder)
+            _remove_folder(folder)
         with _connect() as conn:
             cursor = conn.execute("DELETE FROM songs WHERE id = ?", (song_id,))
             return cursor.rowcount == 1
@@ -330,6 +384,7 @@ def rebuild_index() -> int:
         The number of songs indexed.
     """
     with _LOCK:
+        _purge_trash()
         rows = _scan_library()
         with _connect() as conn:
             conn.execute("BEGIN IMMEDIATE")

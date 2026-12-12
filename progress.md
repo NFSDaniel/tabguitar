@@ -222,4 +222,5 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Poarta: pytest complet 812 passed (cu slow), ruff check + format curate; frontend typecheck, lint, vitest 362 passed (42 fișiere), build OK.
 - Verificat real (server Python pe datele temporare, browser built-in): titlul pe un rând, alphaTab nu-l mai desenează; banda de avertizare apare pentru manea; cursorul, auto-scroll-ul și click-ul pe notă merg la fel după schimbarea layout-ului. O primă variantă dădea TAB-ului lățime 0 (`align-items: center` moștenit) → reparată.
 - Neverificat: aspectul în WebView2; ghidurile EN/RO nu menționează încă avertismentul.
+- Reconstruit după commit: `dist\TabStudio` 996 MB, worker-ul înghețat scrie `guitar_presence.json` (date temporare); `dist\TabStudio-Setup-0.1.0.exe` 601 MB (5 min).
 

@@ -4,7 +4,7 @@
 
 ## Stare curentă
 
-- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: build-ul trece, installer-ul e scris dar nu poate fi construit fără Inno Setup (vezi lista utilizatorului). Următoarea: pașii **40–41** (documentație); B și 39 cer utilizatorul.
+- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: build-ul trece, installer-ul e scris dar nu poate fi construit fără Inno Setup (vezi lista utilizatorului). Pașii 40–41 (documentație): scriși. Rămân doar lucruri care cer utilizatorul (B, installer, 39, 42).
 - **Ultimul commit:** `c867795` (Pasul 27). Nimic împins pe GitHub.
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
@@ -195,3 +195,11 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Verificat real local: `tabstudio-worker.exe process <wav> --json-progress` → `done`; `TabStudio.exe` pornește, fereastra „TabStudio” răspunde, WebView2 pornit, `app.log` curat, închidere grațioasă (~121 MB RAM la proces).
 - Neverificat: Sandbox offline (Pasul 39), `installer.iss` (nu există ISCC; scriptul nu a fost compilat), interfața în fereastra înghețată (doar titlu/răspuns).
 - `installer.iss`: per utilizator (`PrivilegesRequired=lowest`, `{localappdata}\Programs\TabStudio`), iconiță Desktop bifată, Start menu, verificare WebView2 în registry + bootstrapper inclus dacă există în `packaging/assets/`, `lzma2/ultra64` solid, întreabă la dezinstalare dacă șterge biblioteca (implicit nu).
+
+### Pasul 40: documentația în engleză (2026-12-12) PASS (aprobarea utilizatorului încă așteptată)
+- Constructor Haiku: `README.md`, `docs/01-guide-en.md`, `03-how-it-works-en.md`, `04-deep-dive-en.md`, `docs/adr/README.md` (index), `THIRD_PARTY_NOTICES.md` extins. Orchestratorul a corectat în ghid: tastele `[` / `]`, valorile implicite, direcția corecției de latență (verificate în cod).
+- Rămân: o singură marcă `<!-- TODO-SCREENSHOT -->` în README (capturi/GIF după verificarea vizuală); licențe marcate „verify before release” în `THIRD_PARTY_NOTICES.md` (libsndfile LGPL, soxr, WebView2, VC++; dependențe tranzitive numba/librosa/scipy/llvmlite/pythonnet neitemizate); tabelul ADR-0001 încă fără starlette/uvicorn/httpx/pywebview; ADR-0003/0004 spun deja „confirmed”, deci nota din „Probleme cunoscute” e depășită; dimensiunea finală a installer-ului nemăsurată.
+- **Pentru utilizator:** aprobă textele EN (planul cere asta înainte de RO); verifică-le factual.
+
+### Pasul 41: documentația în română (2026-12-12) PASS
+- Constructor Haiku: `docs/02-guide-ro.md`, `05-how-it-works-ro.md`, `06-deep-dive-ro.md`, traduse din EN (notă de prioritate a versiunii EN la început; termeni UI lăsați în engleză). Neverificat de un vorbitor nativ; EN nu e încă aprobată de utilizator (planul cere aprobarea EN înainte de RO), deci RO poate cere refacere dacă EN se schimbă.

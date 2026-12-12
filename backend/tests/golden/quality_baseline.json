@@ -1,0 +1,17 @@
+{
+  "clean.note_f1": 1.0,
+  "clean.note_f1_raw": 0.7879,
+  "clean.beat_f": 1.0,
+  "clean.position_acc": 1.0,
+  "clean.position_acc_perfect_notes": 1.0,
+  "distorted.note_f1": 0.7326,
+  "distorted.note_f1_raw": 0.498,
+  "distorted.beat_f": 0.9697,
+  "distorted.position_acc": 0.6562,
+  "distorted.position_acc_perfect_notes": 0.7188,
+  "ramp.note_f1": 0.8205,
+  "ramp.note_f1_raw": 0.6713,
+  "ramp.beat_f": 1.0,
+  "ramp.position_acc": 0.9583,
+  "ramp.position_acc_perfect_notes": 1.0
+}

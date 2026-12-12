@@ -144,6 +144,20 @@ describe("usePlayer", () => {
     expect(result.current.playing).toBe(false);
   });
 
+  it("applies a new latency offset to the engine of the open song", async () => {
+    const client = createApiClient({ token: "t", fetchFn: fakeFetch() });
+    const options: PlayerOptions = { client, fetchFn: fakeFetch(), createEngine };
+    const { result } = renderHook(() => usePlayer("song-5", options));
+    await waitFor(() => {
+      expect(result.current.status).toBe("ready");
+    });
+
+    act(() => {
+      result.current.setLatencyOffset(42);
+    });
+    expect(engine.setLatencyOffset).toHaveBeenLastCalledWith(42);
+  });
+
   it("reports a song that cannot be loaded as an error instead of throwing", async () => {
     const client = createApiClient({ token: "t", fetchFn: fakeFetch(404) });
     const options: PlayerOptions = { client, fetchFn: fakeFetch(404), createEngine };

@@ -1,3 +1,4 @@
+import type { model } from "@coderline/alphatab";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/t";
 import type { Playback } from "../player/usePlayer";
@@ -12,13 +13,15 @@ export interface TabAreaProps {
   playback: Playback | null;
   /** Seek to a position in seconds (a click on a beat of the TAB). */
   onSeek: (seconds: number) => void;
+  /** The score of the open song, once it is laid out. */
+  onScoreReady?: (songId: string, score: model.Score) => void;
 }
 
 /** A layout tagged with the song it belongs to, so a layout of an earlier song is never used. */
 type SongLayout = TabLayout & { readonly songId: string };
 
 /** Centre of the window: the TAB of the open song, with the playback cursor. */
-export function TabArea({ songId, playback, onSeek }: TabAreaProps) {
+export function TabArea({ songId, playback, onSeek, onScoreReady }: TabAreaProps) {
   const [layout, setLayout] = useState<SongLayout | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
@@ -58,6 +61,9 @@ export function TabArea({ songId, playback, onSeek }: TabAreaProps) {
           songId={songId}
           onLayout={(next) => {
             setLayout({ ...next, songId });
+          }}
+          onScoreReady={(score) => {
+            onScoreReady?.(songId, score);
           }}
           onBeatClick={(tick) => {
             if (playback !== null) {

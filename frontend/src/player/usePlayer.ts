@@ -49,6 +49,8 @@ export interface PlayerApi {
   toggle: () => void;
   seek: (seconds: number) => void;
   setSpeed: (speed: Speed) => void;
+  /** Apply a new latency offset (ms) to the open song's engine, e.g. after Settings was saved. */
+  setLatencyOffset: (ms: number) => void;
   dispatchMixer: (action: MixerAction) => void;
 }
 
@@ -230,6 +232,13 @@ export function usePlayer(songId: string | null, options: PlayerOptions = {}): P
     setSpeedState(next);
   }, []);
 
+  const setLatencyOffset = useCallback(
+    (ms: number) => {
+      engine?.setLatencyOffset(ms);
+    },
+    [engine],
+  );
+
   const playback = useMemo<Playback | null>(
     () => (engine !== null && beatMap !== null ? { clock: engine, beatMap } : null),
     [engine, beatMap],
@@ -247,6 +256,7 @@ export function usePlayer(songId: string | null, options: PlayerOptions = {}): P
     toggle,
     seek,
     setSpeed,
+    setLatencyOffset,
     dispatchMixer,
   };
 }

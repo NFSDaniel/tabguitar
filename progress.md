@@ -4,7 +4,7 @@
 
 ## Stare curentă
 
-- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Faza **A. Player** (pașii 28–31): PASS, comisă. Următoarea: **C (fluxuri)**, în mod autonom (vezi `CLAUDE.md`); B cere utilizatorul.
+- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Următoarea: **D (împachetare)**, în mod autonom (vezi `CLAUDE.md`); B cere utilizatorul.
 - **Ultimul commit:** `c867795` (Pasul 27). Nimic împins pe GitHub.
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
@@ -39,7 +39,8 @@
 ### Pregătiri ale utilizatorului
 - [ ] Pasul 22 (b): acord pentru descărcarea unui subset GuitarSet (CC BY 4.0).
 - [ ] Pasul 22 (c): 1–2 melodii rock mp3 cu chitară clară + TAB-ul lor; ascultare Signalsmith la 0.5x/0.75x pe chitară reală.
-- [ ] Pasul 26: confirmarea vizuală a așezării.
+- [ ] Pasul 26 + Faza C: confirmarea vizuală a așezării și a modalelor (Import, Melodiile mele, Setări, Ajutor), în WebView2.
+- [ ] Faza C: dialogurile native reale (Open/Save-As) și calibrarea latenței după ureche (metronom + slider) nu au putut fi verificate automat.
 - [ ] Pasul 32: checklist-ul de sincronizare în WebView2 (include checklist-ul Pasului 25).
 - [ ] Pașii 38–39: un al doilea PC Windows curat. Înainte de push: nume/email real pentru commit-uri.
 
@@ -177,3 +178,11 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Limite cunoscute: suspendarea auto-scroll-ului detectează doar rotița/touch (nu bara de scroll trasă sau tastatura); 5 minute fără derivă și WebView2 se verifică în Faza B (Pasul 32).
 - `.claude/launch.json` adăugat (configurația `frontend-dev` pentru preview).
 - Commit: vezi `git log` („Phase A”).
+
+### Faza C: fluxuri de utilizare, pașii 33–36 (2026-12-12) PASS, iterații: 1
+- Backend (aditiv, orchestrator): `GET /api/diagnostics` → `{version, os, log_tail}` (ultimele 50 de linii din `app.log`, citește max 64 KiB de la coadă, UTF-8 tolerant), cu token; +4 teste.
+- Frontend (constructor Haiku): `components/{Modal,ImportModal,LibraryModal,SettingsModal,HelpModal}`, `import/` (reducer SSE pur, `useImport` cu EventStream injectabil, mesaje pentru toate cele 7 coduri + busy), `library/`, `settings/` (latență −150..150, metronom 100 BPM injectabil), `help/diagnostics.ts`, `export/exportName.ts`, `tab/exportGp.ts` (`Gp7Exporter`), `test/fakeApi.ts`; client API extins (`openAudioDialog`, `startImport`, `cancelJob`, `getDiagnostics`, `exportFile`); `App` cu stare de melodie + modale; `BottomNav` controlat; `usePlayer.setLatencyOffset`; buton „Export .gp” în TopBar.
+- Abateri: artistul se precompletează din „Artist - Titlu” când numele fișierului conține „ - ”; calibrarea e un singur buton comutator.
+- Poarta: pytest 790 passed (non-slow), ruff curat; frontend typecheck, lint, vitest 351 passed, build OK (avertisment de chunk > 500 kB pentru alphaTab lazy, preexistent).
+- Verificat real (server Python cu dialoguri false de test, browser built-in): import fixture sintetic de 8 s prin SSE (progres „Separating…” → melodia se deschide singură cu TAB), „Export .gp” → „Saved”, fișierul de 3 KB se reciti în alphaTab (1 pistă, 5 măsuri), My songs / Settings / Help afișează conținutul, Escape închide, `/api/diagnostics` OK; melodia de test a fost ștearsă.
+- Neverificat: dialoguri native, ascultarea calibrării, aspect în WebView2; `onScoreReady` fără test unitar dedicat.

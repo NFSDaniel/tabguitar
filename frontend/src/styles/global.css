@@ -311,3 +311,219 @@ input[type="range"] {
   pointer-events: none;
   will-change: transform;
 }
+
+/* Modals (import, My songs, settings, help). The backdrop dims the TAB behind them. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+}
+
+.modal {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 20px 24px;
+  background: var(--surface-1);
+  border: 1px solid var(--bordo-900);
+  border-radius: 12px;
+  box-shadow: 0 16px 48px var(--bordo-900);
+}
+
+.modal-title {
+  margin: 0 0 12px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.modal-body,
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-form .field {
+  display: grid;
+  gap: 4px;
+}
+
+.modal-form .field > span {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.modal-form select,
+.modal-form input[type="text"],
+.modal-form input[type="search"],
+.modal-form input[type="number"],
+.library-filter {
+  font: inherit;
+  color: var(--text-1);
+  background: var(--surface-2);
+  border: 1px solid var(--bordo-900);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.modal-file {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.modal-meta {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.modal-alert {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--bordo-500);
+  border-radius: 8px;
+  color: var(--text-1);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Filled actions use the dark bordo with white text (allowed: filled surface, not small text on it). */
+.modal-primary,
+.modal-danger {
+  background: var(--bordo-700);
+  color: #FFFFFF;
+}
+
+.modal-primary:hover:not(:disabled),
+.modal-danger:hover:not(:disabled) {
+  background: var(--bordo-600);
+}
+
+.progress {
+  height: 10px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--bordo-500);
+  transition: width 200ms ease;
+}
+
+/* My songs */
+.library-list {
+  margin: 0;
+  padding: 0 0 0 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.library-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-left: 4px;
+}
+
+.library-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.library-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-meta {
+  display: flex;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.library-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.library-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.library-confirm p {
+  margin: 0;
+  font-size: 14px;
+}
+
+/* Settings */
+.latency-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.latency-number {
+  width: 96px;
+}
+
+.calibration {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--surface-2);
+}
+
+.calibration-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Help */
+.help-tips {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-1);
+  font-size: 14px;
+}
+
+.help-diagnostics {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.help-diagnostics p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}

@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import platform
 import re
 import secrets
 import socket
@@ -237,9 +238,38 @@ class _SecurityMiddleware:
         return secrets.compare_digest(candidate.encode("utf-8"), self._token)
 
 
+_DIAGNOSTICS_LINES = 50
+_DIAGNOSTICS_READ_BYTES = 64 * 1024
+
+
+def _log_tail(path: Path, count: int) -> list[str]:
+    """Return the last `count` lines of a log file; empty if it is missing or unreadable."""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - _DIAGNOSTICS_READ_BYTES))
+            data = handle.read()
+    except OSError:
+        return []
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[-count:]
+
+
 async def _health(request: Request) -> Response:
     """Report that the server is alive and which TabStudio version it runs."""
     return JSONResponse({"ok": True, "version": __version__})
+
+
+async def _diagnostics(request: Request) -> Response:
+    """Return version, operating system and the last lines of the application log."""
+    return JSONResponse(
+        {
+            "version": __version__,
+            "os": platform.platform(),
+            "log_tail": _log_tail(paths.logs_dir() / "app.log", _DIAGNOSTICS_LINES),
+        }
+    )
 
 
 async def _media(request: Request) -> Response:
@@ -679,6 +709,7 @@ def create_app(
     """
     routes = [
         Route("/api/health", _health, methods=["GET"]),
+        Route("/api/diagnostics", _diagnostics, methods=["GET"]),
         Route("/api/songs", _list_songs, methods=["GET"]),
         Route("/api/songs/{song_id}", _get_song, methods=["GET"]),
         Route("/api/songs/{song_id}", _patch_song, methods=["PATCH"]),

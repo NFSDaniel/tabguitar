@@ -573,3 +573,36 @@ def test_uvicorn_config_disables_proxy_headers(
     handle = server.start_server()
     handle.stop()
     assert captured["proxy_headers"] is False
+
+
+# Diagnostics
+
+
+def test_diagnostics_needs_token(client: TestClient) -> None:
+    assert client.get("/api/diagnostics").status_code == 401
+
+
+def test_diagnostics_without_log_returns_empty_tail(client: TestClient) -> None:
+    body = client.get("/api/diagnostics", headers=AUTH).json()
+    assert body["version"] == "0.1.0"
+    assert body["os"]
+    assert body["log_tail"] == []
+
+
+def test_diagnostics_returns_last_50_log_lines(client: TestClient) -> None:
+    logs = paths.logs_dir()
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "app.log").write_text(
+        "\n".join(f"line {i}" for i in range(120)) + "\n", encoding="utf-8"
+    )
+    tail = client.get("/api/diagnostics", headers=AUTH).json()["log_tail"]
+    assert len(tail) == 50
+    assert tail[0] == "line 70"
+    assert tail[-1] == "line 119"
+
+
+def test_diagnostics_survives_invalid_utf8(client: TestClient) -> None:
+    logs = paths.logs_dir()
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "app.log").write_bytes(b"ok\n\xff\xfe bad\n")
+    assert client.get("/api/diagnostics", headers=AUTH).json()["log_tail"][0] == "ok"

@@ -13,6 +13,9 @@ function renderTopBar(overrides: Partial<TopBarProps> = {}) {
     onTogglePlay: vi.fn(),
     onSeek: vi.fn(),
     onSpeedChange: vi.fn(),
+    canExport: true,
+    exporting: false,
+    onExport: vi.fn(),
     ...overrides,
   };
   render(<TopBar {...props} />);
@@ -34,6 +37,18 @@ describe("TopBar", () => {
   it("shows the position and the total time", () => {
     renderTopBar();
     screen.getByText("1:05 / 3:00");
+  });
+
+  it("disables the export button until a score is laid out", () => {
+    renderTopBar({ canExport: false });
+    const button = screen.getByRole("button", { name: en["export.button"] });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("calls onExport when the export button is pressed", () => {
+    const props = renderTopBar();
+    fireEvent.click(screen.getByRole("button", { name: en["export.button"] }));
+    expect(props.onExport).toHaveBeenCalledTimes(1);
   });
 
   it("reports seek changes as seconds", () => {

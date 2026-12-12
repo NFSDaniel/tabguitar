@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { model } from "@coderline/alphatab";
 import { getApiClient, type ApiClient } from "../api/client";
 import { buildBeatBounds, type BeatBound } from "../tab/beatBounds";
 import { buildTabSettings } from "../tab/alphaTabSettings";
@@ -22,6 +23,8 @@ export interface TabViewProps {
   onLayout?: (layout: TabLayout) => void;
   /** Called with the tick of the beat under a click on the TAB (for seek in Step 29). */
   onBeatClick?: (tick: number) => void;
+  /** Called with the score once the TAB is laid out and passed the beat check (used by export). */
+  onScoreReady?: (score: model.Score) => void;
   /** API client; defaults to the app-wide client. */
   client?: ApiClient;
   /** Fetch used for the song files; defaults to the global fetch. */
@@ -37,7 +40,7 @@ type Status =
   | { readonly kind: "error"; readonly message: string };
 
 /** The TAB of one song, rendered by alphaTab (tab staff only, player and cursor off). */
-export function TabView({ songId, onLayout, onBeatClick, client, fetchFn }: TabViewProps) {
+export function TabView({ songId, onLayout, onBeatClick, onScoreReady, client, fetchFn }: TabViewProps) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -45,9 +48,11 @@ export function TabView({ songId, onLayout, onBeatClick, client, fetchFn }: TabV
   // Callbacks are read through refs, so a new callback identity does not reload the score.
   const onLayoutRef = useRef(onLayout);
   const onBeatClickRef = useRef(onBeatClick);
+  const onScoreReadyRef = useRef(onScoreReady);
   useEffect(() => {
     onLayoutRef.current = onLayout;
     onBeatClickRef.current = onBeatClick;
+    onScoreReadyRef.current = onScoreReady;
   });
 
   const resolvedClient = client ?? getApiClient();
@@ -103,6 +108,10 @@ export function TabView({ songId, onLayout, onBeatClick, client, fetchFn }: TabV
           const surface = host.querySelector<HTMLElement>(".at-surface") ?? host;
           setStatus({ kind: "ready" });
           onLayoutRef.current?.({ beatBounds: bounds, rowsContainer: surface });
+          const score = api.score;
+          if (score) {
+            onScoreReadyRef.current?.(score);
+          }
         });
 
         const onClick = (event: globalThis.MouseEvent) => {

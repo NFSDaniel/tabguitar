@@ -148,3 +148,85 @@ describe("createApiClient", () => {
     expect(client.mediaUrl("s", "song.json")).toBe("http://127.0.0.1:9/media/s/song.json?t=tok");
   });
 });
+
+describe("import, dialog, export and diagnostics", () => {
+  it("returns the path chosen in the native dialog, or null when cancelled", async () => {
+    const fetchFn = mockFetch(jsonResponse({ path: "C:\\music\\song.mp3" }));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await expect(client.openAudioDialog()).resolves.toBe("C:\\music\\song.mp3");
+    expect(fetchFn.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(fetchFn.mock.calls[0]?.[0]).toBe("/api/dialog/open-audio");
+
+    fetchFn.mockResolvedValueOnce(jsonResponse({ path: null }));
+    await expect(client.openAudioDialog()).resolves.toBeNull();
+  });
+
+  it("posts the import request as JSON and returns the job id", async () => {
+    const fetchFn = mockFetch(jsonResponse({ job_id: "job1" }, 202));
+    const client = createApiClient({ token: "tok", fetchFn });
+    const request = { path: "/x/a.mp3", tuning: "eb", guitar_source: "guitar+other", title: "A" } as const;
+
+    await expect(client.startImport(request)).resolves.toEqual({ job_id: "job1" });
+
+    const [url, init] = fetchFn.mock.calls[0] ?? [];
+    expect(url).toBe("/api/import");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
+    const sent = init?.body;
+    expect(typeof sent === "string" ? (JSON.parse(sent) as unknown) : null).toEqual(request);
+  });
+
+  it("throws ApiError with code busy when an import is already running", async () => {
+    const fetchFn = mockFetch(jsonResponse({ error: "busy", message: "busy" }, 409));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    const failure: unknown = await client
+      .startImport({ path: "a.mp3", tuning: "standard", guitar_source: "guitar" })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({ status: 409, code: "busy" });
+  });
+
+  it("posts a cancel request for a job and accepts 204", async () => {
+    const fetchFn = mockFetch(new Response(null, { status: 204 }));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await expect(client.cancelJob("job1")).resolves.toBeUndefined();
+    expect(fetchFn.mock.calls[0]?.[0]).toBe("/api/jobs/job1/cancel");
+    expect(fetchFn.mock.calls[0]?.[1]?.method).toBe("POST");
+  });
+
+  it("reads the diagnostics", async () => {
+    const body = { version: "1.0.0", os: "Windows 11", log_tail: ["line 1"] };
+    const fetchFn = mockFetch(jsonResponse(body));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await expect(client.getDiagnostics()).resolves.toEqual(body);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe("/api/diagnostics");
+  });
+
+  it("sends the export bytes as octet-stream with the encoded file name", async () => {
+    const fetchFn = mockFetch(jsonResponse({ saved_path: "C:\\out\\My song.gp" }));
+    const client = createApiClient({ token: "tok", fetchFn });
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    await expect(client.exportFile("My song & more.gp", bytes)).resolves.toEqual({
+      saved_path: "C:\\out\\My song.gp",
+    });
+
+    const [url, init] = fetchFn.mock.calls[0] ?? [];
+    expect(url).toBe("/api/export?name=My%20song%20%26%20more.gp");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("Content-Type")).toBe("application/octet-stream");
+    expect(new Headers(init?.headers).get(TOKEN_HEADER)).toBe("tok");
+    expect(init?.body).toBe(bytes);
+  });
+
+  it("returns null as saved_path when the user cancelled the save dialog", async () => {
+    const fetchFn = mockFetch(jsonResponse({ saved_path: null }));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await expect(client.exportFile("a.gp", new Uint8Array())).resolves.toEqual({ saved_path: null });
+  });
+});

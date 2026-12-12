@@ -14,6 +14,11 @@ export interface TopBarProps {
   onTogglePlay: () => void;
   onSeek: (seconds: number) => void;
   onSpeedChange: (speed: Speed) => void;
+  /** False when no score is laid out yet: the export button is disabled. */
+  canExport: boolean;
+  /** True while the export runs. */
+  exporting: boolean;
+  onExport: () => void;
 }
 
 function PlayIcon() {
@@ -43,6 +48,9 @@ export function TopBar({
   onTogglePlay,
   onSeek,
   onSpeedChange,
+  canExport,
+  exporting,
+  onExport,
 }: TopBarProps) {
   const playLabel = playing ? t("transport.pause") : t("transport.play");
   return (
@@ -91,6 +99,10 @@ export function TopBar({
           </button>
         ))}
       </div>
+
+      <button type="button" className="export-button" disabled={!canExport || exporting} onClick={onExport}>
+        {exporting ? t("export.exporting") : t("export.button")}
+      </button>
 
       <button type="button" disabled aria-label={t("transport.loopUnavailable")} title={t("transport.loopUnavailable")}>
         {t("transport.loop")}

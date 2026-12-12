@@ -40,6 +40,35 @@ export interface Settings {
   default_tuning: string;
 }
 
+/** Tuning ids the server accepts for an import. */
+export type TuningId = "standard" | "eb" | "dropd";
+
+/** Which stems feed the guitar transcription. */
+export type GuitarSource = "guitar" | "guitar+other";
+
+export interface ImportRequest {
+  path: string;
+  tuning: TuningId;
+  guitar_source: GuitarSource;
+  title?: string;
+  artist?: string;
+}
+
+export interface ImportStarted {
+  job_id: string;
+}
+
+export interface ExportResult {
+  /** Path chosen in the Save-As dialog, or null when the user cancelled. */
+  saved_path: string | null;
+}
+
+export interface Diagnostics {
+  version: string;
+  os: string;
+  log_tail: string[];
+}
+
 /** An error answer from the server: HTTP status, and the `error` code from the JSON body if any. */
 export class ApiError extends Error {
   readonly status: number;
@@ -70,6 +99,13 @@ export interface ApiClient {
   deleteSong(songId: string): Promise<void>;
   getSettings(): Promise<Settings>;
   putSettings(settings: Settings): Promise<Settings>;
+  /** Native open-file dialog. Resolves to the chosen path, or null when the user cancelled. */
+  openAudioDialog(): Promise<string | null>;
+  startImport(request: ImportRequest): Promise<ImportStarted>;
+  cancelJob(jobId: string): Promise<void>;
+  getDiagnostics(): Promise<Diagnostics>;
+  /** Save-As dialog for a Guitar Pro file. `name` must end in .gp (or .gp5 / .txt). */
+  exportFile(name: string, bytes: Uint8Array<ArrayBuffer>): Promise<ExportResult>;
   /** Tokenized URL of a file in a song folder, e.g. mediaUrl(id, "stems/guitar.flac"). */
   mediaUrl(songId: string, relativePath: string): string;
   /** Tokenized URL of the progress stream of an import job (SSE). */
@@ -111,19 +147,17 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     return `${baseUrl}${path}?${TOKEN_PARAM}=${encodeURIComponent(token)}`;
   }
 
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = {};
+  /** Send one request. The token header is added when the page had a token. */
+  async function execute<T>(
+    method: string,
+    path: string,
+    headers: Record<string, string>,
+    body: BodyInit | undefined,
+  ): Promise<T> {
     if (token !== null) {
       headers[TOKEN_HEADER] = token;
     }
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-    }
-    const response = await fetchFn(`${baseUrl}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    const response = await fetchFn(`${baseUrl}${path}`, { method, headers, body });
     if (!response.ok) {
       const { code, message } = await readError(response);
       throw new ApiError(response.status, code, message);
@@ -132,6 +166,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       return undefined as T;
     }
     return (await response.json()) as T;
+  }
+
+  function request<T>(method: string, path: string, json?: unknown): Promise<T> {
+    if (json === undefined) {
+      return execute<T>(method, path, {}, undefined);
+    }
+    return execute<T>(method, path, { "Content-Type": "application/json" }, JSON.stringify(json));
   }
 
   return {
@@ -149,6 +190,22 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     mediaUrl: (songId, relativePath) =>
       withToken(`/media/${encodePath([songId, ...relativePath.split("/")])}`),
     jobEventsUrl: (jobId) => withToken(`/api/jobs/${encodePath([jobId])}/events`),
+    openAudioDialog: async () => {
+      const result = await request<{ path: string | null }>("POST", "/api/dialog/open-audio");
+      return result.path;
+    },
+    startImport: (importRequest) => request<ImportStarted>("POST", "/api/import", importRequest),
+    cancelJob: async (jobId) => {
+      await request<unknown>("POST", `/api/jobs/${encodePath([jobId])}/cancel`);
+    },
+    getDiagnostics: () => request<Diagnostics>("GET", "/api/diagnostics"),
+    exportFile: (name, bytes) =>
+      execute<ExportResult>(
+        "POST",
+        `/api/export?name=${encodeURIComponent(name)}`,
+        { "Content-Type": "application/octet-stream" },
+        bytes,
+      ),
   };
 }
 

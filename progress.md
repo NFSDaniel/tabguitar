@@ -4,7 +4,7 @@
 
 ## Stare curentă
 
-- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: build-ul trece, installer-ul e scris dar nu poate fi construit fără Inno Setup (vezi lista utilizatorului). Pașii 40–41 (documentație): scriși. Rămân doar lucruri care cer utilizatorul (B, installer, 39, 42).
+- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Rămân doar lucruri care cer utilizatorul (B, installer, 39, 42).
 - **Ultimul commit:** `c867795` (Pasul 27). Nimic împins pe GitHub.
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
@@ -37,7 +37,7 @@
 - ADR-0003/0004 au încă statusul „pending listening confirmation” (confirmarea s-a făcut; de rescris la Pasul 40).
 
 ### Pregătiri ale utilizatorului
-- [ ] Pasul 38: acord pentru instalarea Inno Setup 6 (winget `JRSoftware.InnoSetup`, descărcare) ca să construiesc `dist\TabStudio-Setup-0.1.0.exe` și să notez dimensiunea; plus, opțional, `MicrosoftEdgeWebview2Setup.exe` (Evergreen standalone, descărcare) în `packaging/assets/` pentru instalarea offline a WebView2.
+- [x] Pasul 38: Inno Setup 7.1.1 (semnat Pyrsys B.V.) și WebView2 standalone (semnat Microsoft) instalate/descărcate cu acordul utilizatorului; installer construit.
 - [ ] Pasul 37 (parțial): rularea `dist\TabStudio` în Windows Sandbox offline (Pasul 39) și o melodie reală prin worker-ul înghețat.
 - [ ] Pasul 22 (b): acord pentru descărcarea unui subset GuitarSet (CC BY 4.0).
 - [ ] Pasul 22 (c): 1–2 melodii rock mp3 cu chitară clară + TAB-ul lor; ascultare Signalsmith la 0.5x/0.75x pe chitară reală.
@@ -203,3 +203,8 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 
 ### Pasul 41: documentația în română (2026-12-12) PASS
 - Constructor Haiku: `docs/02-guide-ro.md`, `05-how-it-works-ro.md`, `06-deep-dive-ro.md`, traduse din EN (notă de prioritate a versiunii EN la început; termeni UI lăsați în engleză). Neverificat de un vorbitor nativ; EN nu e încă aprobată de utilizator (planul cere aprobarea EN înainte de RO), deci RO poate cere refacere dacă EN se schimbă.
+
+### Pasul 38 (încheiere): installer construit (2026-12-12)
+- Inno Setup 7.1.1 instalat per utilizator (winget lipsește pe acest Windows; descărcat din release-ul oficial jrsoftware pe GitHub, semnătură Authenticode validă). WebView2 standalone x64 (281,7 MB, semnat Microsoft, SHA256 00E9D4B9…74EB) pus în `packaging/assets/` (ignorat de git; scriptul îl include doar dacă există).
+- `ISCC packaging\installer.iss` → `dist\TabStudio-Setup-0.1.0.exe`: **601 MB** (include WebView2 de 282 MB; fără el ar fi ~aprox. mai puțin cu ce se comprimă din el), compilare 5,1 min, `dist\TabStudio` 1003 MB neîmpachetat.
+- Verificat local: instalare silențioasă într-un folder temporar (0,7 min): `TabStudio.exe`, `frontend`, `models`, `vcruntime140_threads.dll` prezente, `tabstudio-worker.exe --version` = 0.1.0; dezinstalarea silențioasă a șters folderul și (implicit) a păstrat biblioteca. Neverificat: pagina de instalare vizuală, iconița Desktop, ramura „WebView2 lipsește”, un Windows curat (Pasul 39).

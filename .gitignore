@@ -16,3 +16,6 @@ spikes/sync/public/font/
 
 # alphaTab music font, copied from node_modules by scripts/copy-alphatab-assets.mjs
 frontend/public/font/
+
+# Microsoft WebView2 standalone installer, downloaded by hand for the installer build
+packaging/assets/MicrosoftEdgeWebview2Setup.exe

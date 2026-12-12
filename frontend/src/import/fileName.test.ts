@@ -24,4 +24,16 @@ describe("suggestTitleAndArtist", () => {
   it("keeps a name without an extension", () => {
     expect(suggestTitleAndArtist("C:\\x\\plain")).toEqual({ title: "plain", artist: "" });
   });
+
+  it("drops trailing download labels", () => {
+    expect(
+      suggestTitleAndArtist("D:\\Downloads\\Florin Salam si Lucian Printu - Avioanele Americane [video oficial].mp3"),
+    ).toEqual({ title: "Avioanele Americane", artist: "Florin Salam si Lucian Printu" });
+    expect(suggestTitleAndArtist("Band - Song (Official Audio) [HD].mp3")).toEqual({ title: "Song", artist: "Band" });
+  });
+
+  it("keeps brackets that are part of the title", () => {
+    expect(suggestTitleAndArtist("Band - Song (Part 2).mp3")).toEqual({ title: "Song (Part 2)", artist: "Band" });
+    expect(suggestTitleAndArtist("(Official).mp3").title).toBe("(Official)");
+  });
 });

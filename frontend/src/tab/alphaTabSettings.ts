@@ -23,6 +23,16 @@ export function buildTabSettings(palette: TabPalette): TabSettings {
       enableSeekToClick: false,
       enablePlaybackRangeSelection: false,
     },
+    notation: {
+      // The title is shown by the app (one line, shortened with an ellipsis): a long file name
+      // would otherwise be drawn wider than the TAB and cut off on both sides.
+      // Element names (the JSON form) keep the alphaTab enum out of the initial bundle.
+      elements: new Map([
+        ["ScoreTitle", false],
+        ["ScoreSubTitle", false],
+        ["ScoreArtist", false],
+      ]),
+    },
     display: {
       layoutMode: "page",
       scale: 1,

@@ -5,7 +5,8 @@
 ## Stare curentă
 
 - **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Rămân doar lucruri care cer utilizatorul (B, installer, 39, 42).
-- **Ultimul commit:** `c867795` (Pasul 27). Nimic împins pe GitHub.
+- **Ultimul commit:** vezi `git log` (ultimul: „Fix long titles, clean file-name labels, weak-guitar warning”). Nimic împins pe GitHub.
+- **Decizie deschisă (obiectivul real al clientului):** orice melodie trebuie să dea o partitură de chitară, chiar fără chitară în ea. Avertismentul de chitară slabă e provizoriu; propunerea de fallback automat al sursei de transcriere (schimbă contractul `guitar_source`) așteaptă acordul utilizatorului.
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
 - `git log`: pașii 1–27 comiși (nu doar 1–13, cum credea utilizatorul). Necomis la audit: Pasul 28 (`frontend/src/audio/**`, `frontend/bench.html`, `frontend/engine-dev.html`, `eslint.config.mjs` ignoră `src/audio/vendor`).
@@ -30,6 +31,7 @@
 - npm (exacte, `frontend/package.json`): React 19.3.1, alphaTab 1.9.0, Vite 8.4.2, TypeScript 6.0.3 (nu 7: typescript-eslint 8.75 cere < 6.1), Vitest 5.1.2, ESLint 10.17.0. Signalsmith Stretch 1.3.2 vendorizat (nu e dependență npm).
 
 ### Probleme cunoscute / datorii
+- Melodiile fără chitară clară (ex. manele, pop): stem-ul `guitar` e aproape gol, Basic Pitch scoate sute de note de încredere mică → TAB-ul e zgomot. Acum doar se avertizează (`analysis/guitar_presence.json`, prag provizoriu 0,12, de calibrat la Pasul 22c); melodiile importate înainte nu au fișierul (fără avertisment până la reimport/rebuild).
 - Basic Pitch emite fantome de octavă (curățate în `cleanup`); stem-ul `guitar` din fixture-ul sintetic e aproape mut în Demucs → separarea se validează doar cu audio real (Pasul 22c). Prag distorsionat F1 0,733 vs 0,7 (marjă mică).
 - Marker `slow` neînregistrat (avertisment pytest); `fetch_models.py` poate lăsa `*.tmp`; `torch_cpu.dll` dublat în dist (Pasul 37); PyInstaller nefixat (Pasul 37).
 - Server: Host acceptă și `localhost:<port>`; Range pe `/media` suportat; căi respinse = 404; răspunsurile 400 ale uvicorn nu au header-ele (de documentat la Pasul 40). `DELETE` și un import simultan pot concura; nepoții unui worker ieșit nu pot fi uciși (fără Job Object).
@@ -213,3 +215,11 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - La verificarea silențioasă a installer-ului (Pasul 38) am rulat dezinstalarea fără `TABSTUDIO_DATA_DIR`. Dialogul „Also delete your song library and settings?” a apărut totuși (`/SUPPRESSMSGBOXES` nu l-a suprimat), utilizatorul a apăsat „Yes”, iar `%LOCALAPPDATA%\TabStudio` a fost șters. Eu am citit greșit `Test-Path` = False ca „nu a existat” și am raportat greșit că biblioteca a fost păstrată.
 - Pierdut (din ce se știe): biblioteca era goală la ultima verificare (melodia de test fusese ștearsă), `settings.json`, loguri de dezvoltare, cache-uri numba/torch (se refac). Nu s-a făcut inventar înainte; dacă existau melodii reale, nu sunt recuperabile din cod.
 - Regulă pentru testele viitoare (installer, Sandbox, dezinstalare): niciodată pe datele reale; întâi `TABSTUDIO_DATA_DIR` sau un folder temporar, iar înainte de orice pas care poate șterge date se listează conținutul și se cere acordul. Dezinstalatorul în sine e corect (întreabă, implicit „No”).
+
+### Test pe o melodie grea + reparații (2026-12-12) PASS, iterații: 1
+- Test (worker înghețat, date temporare via `TABSTUDIO_DATA_DIR`): manea de 3:47 → 2,2 min, vârf 1,8 GB, `song.json` valid, 78 de măsuri 4/4 ~83 BPM, bătăi aliniate cu tobele (~10 ms), redare/viteze/Solo/cursor OK. Probleme: stem guitar RMS 0,021 vs mix 0,298 (raport 0,071), dar 1672 de note (încredere medie 0,35); titlul lung ieșea din ecran; prefill-ul păstra „[video oficial]”.
+- Executat de orchestrator (reparații mici, aprobate de utilizator). Creat: `backend/tabstudio/guitar_presence.py` (+7 teste), `frontend/src/components/TabArea.test.tsx` (7 teste). Modificat: `pipeline.py` (`_build_song_stage` scrie `analysis/guitar_presence.json` înainte de `song.json`; aditiv, `song.json` neschimbat), `test_pipeline.py` (testul slow verifică fișierul), `alphaTabSettings.ts` (ascunde ScoreTitle/SubTitle/Artist prin nume), `TabArea.tsx` (titlu `<h1>` cu ellipsis + banda `role=status`), `api/client.ts` (`getGuitarPresence`, null la 404/format greșit/rețea, +2 teste), `i18n/en.ts` (`tab.weakGuitar`), `global.css` (`.tab-title`, `.tab-notice`, `.tab-area.is-score` în coloană cu `align-items: stretch`), `import/fileName.ts` (+teste: scoate etichete finale ca „[video oficial]”, „(Official Audio)”).
+- Poarta: pytest complet 812 passed (cu slow), ruff check + format curate; frontend typecheck, lint, vitest 362 passed (42 fișiere), build OK.
+- Verificat real (server Python pe datele temporare, browser built-in): titlul pe un rând, alphaTab nu-l mai desenează; banda de avertizare apare pentru manea; cursorul, auto-scroll-ul și click-ul pe notă merg la fel după schimbarea layout-ului. O primă variantă dădea TAB-ului lățime 0 (`align-items: center` moștenit) → reparată.
+- Neverificat: aspectul în WebView2; ghidurile EN/RO nu menționează încă avertismentul.
+

@@ -1,5 +1,6 @@
 import type { model } from "@coderline/alphatab";
 import { useEffect, useRef, useState } from "react";
+import { type ApiClient, getApiClient } from "../api/client";
 import { t } from "../i18n/t";
 import type { Playback } from "../player/usePlayer";
 import { startCursorLoop } from "../sync/cursorLoop";
@@ -15,16 +16,37 @@ export interface TabAreaProps {
   onSeek: (seconds: number) => void;
   /** The score of the open song, once it is laid out. */
   onScoreReady?: (songId: string, score: model.Score) => void;
+  /** Injectable API client (tests); defaults to the app-wide one. */
+  client?: ApiClient;
 }
 
 /** A layout tagged with the song it belongs to, so a layout of an earlier song is never used. */
 type SongLayout = TabLayout & { readonly songId: string };
 
 /** Centre of the window: the TAB of the open song, with the playback cursor. */
-export function TabArea({ songId, playback, onSeek, onScoreReady }: TabAreaProps) {
+export function TabArea({ songId, playback, onSeek, onScoreReady, client }: TabAreaProps) {
   const [layout, setLayout] = useState<SongLayout | null>(null);
+  const [heading, setHeading] = useState<{ songId: string; text: string } | null>(null);
+  const [weakGuitar, setWeakGuitar] = useState<string | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
+
+  // The guitar-presence check is advisory: a missing or unreadable file shows no warning.
+  const resolvedClient = songId === null ? null : (client ?? getApiClient());
+  useEffect(() => {
+    if (songId === null || resolvedClient === null) {
+      return;
+    }
+    const life = { disposed: false };
+    void resolvedClient.getGuitarPresence(songId).then((presence) => {
+      if (!life.disposed) {
+        setWeakGuitar(presence?.weak === true ? songId : null);
+      }
+    });
+    return () => {
+      life.disposed = true;
+    };
+  }, [songId, resolvedClient]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -56,6 +78,16 @@ export function TabArea({ songId, playback, onSeek, onScoreReady }: TabAreaProps
 
   return (
     <section className="tab-area is-score" aria-label={t("tab.label")}>
+      {heading !== null && heading.songId === songId && heading.text !== "" && (
+        <h1 className="tab-title" title={heading.text}>
+          {heading.text}
+        </h1>
+      )}
+      {weakGuitar === songId && (
+        <p className="tab-notice" role="status">
+          {t("tab.weakGuitar")}
+        </p>
+      )}
       <div className="tab-stage" ref={stageRef}>
         <TabView
           songId={songId}
@@ -63,6 +95,7 @@ export function TabArea({ songId, playback, onSeek, onScoreReady }: TabAreaProps
             setLayout({ ...next, songId });
           }}
           onScoreReady={(score) => {
+            setHeading({ songId, text: score.artist === "" ? score.title : `${score.artist} - ${score.title}` });
             onScoreReady?.(songId, score);
           }}
           onBeatClick={(tick) => {

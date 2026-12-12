@@ -39,6 +39,7 @@ from tabstudio.beats import BeatSource, build_beat_grid, load_beats_raw
 from tabstudio.cleanup import clean_notes
 from tabstudio.click import render_click
 from tabstudio.fretboard import assign_positions
+from tabstudio.guitar_presence import write_guitar_presence
 from tabstudio.models import ModelMissingError
 from tabstudio.quantize import quantize
 from tabstudio.song_model import (
@@ -470,7 +471,7 @@ def _beats_stage(ctx: StageContext) -> None:
 
 
 def _build_song_stage(ctx: StageContext) -> None:
-    """Build ``song.json``, ``song.alphatex`` and the click track from the raw outputs."""
+    """Build ``song.json``, ``song.alphatex``, the click track and the guitar-presence check."""
     song_dir = ctx.song_dir
     info = json.loads((song_dir / "input.json").read_text(encoding="utf-8"))
     duration = float(info["duration_sec"])
@@ -505,6 +506,7 @@ def _build_song_stage(ctx: StageContext) -> None:
     StageStore(song_dir).atomic_write_bytes(
         song_dir / "song.alphatex", to_alphatex(song).encode("utf-8")
     )
+    write_guitar_presence(song_dir)
     # song.json is written last, so its presence means the other outputs are complete.
     save_song(song, song_dir / "song.json")
 

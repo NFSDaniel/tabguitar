@@ -93,6 +93,29 @@ describe("createApiClient", () => {
     );
   });
 
+  it("reads the guitar-presence check from the song folder", async () => {
+    const body = { guitar_rms: 0.02, mix_rms: 0.3, ratio: 0.07, weak: true };
+    const fetchFn = mockFetch(jsonResponse(body));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await expect(client.getGuitarPresence("song1")).resolves.toEqual(body);
+    expect(fetchFn).toHaveBeenCalledWith("/media/song1/analysis/guitar_presence.json?t=tok");
+  });
+
+  it("treats a missing, malformed or unreachable guitar-presence check as null", async () => {
+    const missing = createApiClient({ token: "tok", fetchFn: mockFetch(new Response("", { status: 404 })) });
+    await expect(missing.getGuitarPresence("s")).resolves.toBeNull();
+
+    const malformed = createApiClient({ token: "tok", fetchFn: mockFetch(jsonResponse({ weak: "yes" })) });
+    await expect(malformed.getGuitarPresence("s")).resolves.toBeNull();
+
+    const offline = createApiClient({
+      token: "tok",
+      fetchFn: vi.fn<typeof fetch>(() => Promise.reject(new TypeError("Failed to fetch"))),
+    });
+    await expect(offline.getGuitarPresence("s")).resolves.toBeNull();
+  });
+
   it("builds tokenized SSE URLs", () => {
     const client = createApiClient({ token: "tok", fetchFn: mockFetch(jsonResponse({})) });
 

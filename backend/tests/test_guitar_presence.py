@@ -1,0 +1,88 @@
+"""Tests for the guitar-presence check (guitar stem RMS against the mix RMS)."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+from tabstudio.audio_io import CANONICAL_SR, write_flac
+from tabstudio.guitar_presence import (
+    GUITAR_STEM,
+    MIX,
+    OUTPUT,
+    WEAK_RATIO,
+    file_rms,
+    measure,
+    write_guitar_presence,
+)
+
+
+def _sine(amplitude: float, seconds: float = 3.0, freq: float = 220.0) -> np.ndarray:
+    """Return a stereo sine of the given peak amplitude, longer than one read block."""
+    t = np.arange(int(seconds * CANONICAL_SR)) / CANONICAL_SR
+    mono = (amplitude * np.sin(2.0 * np.pi * freq * t)).astype(np.float32)
+    return np.stack([mono, mono], axis=1)
+
+
+def _song(tmp_path: Path, guitar_amp: float, mix_amp: float) -> Path:
+    song_dir = tmp_path / "song"
+    write_flac(song_dir / GUITAR_STEM, _sine(guitar_amp), CANONICAL_SR)
+    write_flac(song_dir / MIX, _sine(mix_amp), CANONICAL_SR)
+    return song_dir
+
+
+def test_file_rms_of_a_sine_is_peak_over_root_two(tmp_path: Path) -> None:
+    path = tmp_path / "sine.flac"
+    write_flac(path, _sine(0.5), CANONICAL_SR)
+    assert file_rms(path) == pytest.approx(0.5 / math.sqrt(2.0), rel=1e-3)
+
+
+def test_file_rms_missing_file_raises(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        file_rms(tmp_path / "missing.flac")
+
+
+def test_measure_threshold_boundary() -> None:
+    assert measure(0.071, 1.0).weak is True
+    assert measure(WEAK_RATIO, 1.0).weak is False
+    assert measure(0.5, 1.0).weak is False
+    assert measure(0.1, 0.5).ratio == pytest.approx(0.2)
+
+
+def test_measure_silent_mix_counts_as_weak() -> None:
+    presence = measure(0.0, 0.0)
+    assert presence.ratio == 0.0
+    assert presence.weak is True
+
+
+def test_write_guitar_presence_quiet_guitar_is_weak(tmp_path: Path) -> None:
+    song_dir = _song(tmp_path, guitar_amp=0.02, mix_amp=0.4)
+    presence = write_guitar_presence(song_dir)
+    assert presence.weak is True
+    assert presence.ratio == pytest.approx(0.05, rel=1e-2)
+    saved = json.loads((song_dir / OUTPUT).read_text(encoding="utf-8"))
+    assert saved == {
+        "guitar_rms": presence.guitar_rms,
+        "mix_rms": presence.mix_rms,
+        "ratio": presence.ratio,
+        "weak": True,
+    }
+    assert not (song_dir / OUTPUT).with_name(OUTPUT.name + ".tmp").exists()
+
+
+def test_write_guitar_presence_clear_guitar_is_not_weak(tmp_path: Path) -> None:
+    song_dir = _song(tmp_path, guitar_amp=0.3, mix_amp=0.5)
+    presence = write_guitar_presence(song_dir)
+    assert presence.weak is False
+    assert json.loads((song_dir / OUTPUT).read_text(encoding="utf-8"))["weak"] is False
+
+
+def test_write_guitar_presence_missing_stem_raises_and_writes_nothing(tmp_path: Path) -> None:
+    song_dir = _song(tmp_path, guitar_amp=0.3, mix_amp=0.5)
+    (song_dir / GUITAR_STEM).unlink()
+    with pytest.raises(FileNotFoundError):
+        write_guitar_presence(song_dir)
+    assert not (song_dir / OUTPUT).exists()

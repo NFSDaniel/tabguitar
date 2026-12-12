@@ -19,6 +19,7 @@ export const en = {
   "tab.loadFailed": "The tab could not be loaded.",
   "tab.beatMismatch": "The tab shows {actual} beats, but the song has {expected} events. The beats and the song do not match, so the cursor would be out of step with the music.",
   "tab.retry": "Try again",
+  "tab.weakGuitar": "No clear guitar found. The TAB is a rough guess from other instruments; playback and rhythm are reliable.",
 
   "player.loading": "Loading the audio…",
   "player.error.fetch": "The audio could not be downloaded. Check the song files, then open the song again.",

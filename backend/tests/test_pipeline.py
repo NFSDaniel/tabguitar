@@ -6,6 +6,7 @@ expects. The slow tests run the real stages on a 10 s synthetic mix.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -582,6 +583,11 @@ def test_real_stages_cache_and_tuning_change(data_root: Path, tmp_path: Path) ->
     assert song.meta.title == "synthetic"
     assert {m["stage"] for m in first if m.get("state") == "done"} == set(STAGE_ORDER)
     assert _skipped(first) == []
+    presence = json.loads(
+        (paths.song_dir(song.song_id) / "analysis" / "guitar_presence.json").read_text("utf-8")
+    )
+    assert set(presence) == {"guitar_rms", "mix_rms", "ratio", "weak"}
+    assert presence["mix_rms"] > 0.0
 
     second: list[dict[str, Any]] = []
     started = time.perf_counter()

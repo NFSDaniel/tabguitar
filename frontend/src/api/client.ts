@@ -70,6 +70,32 @@ export interface Diagnostics {
 }
 
 /** An error answer from the server: HTTP status, and the `error` code from the JSON body if any. */
+/** `analysis/guitar_presence.json`: how much guitar the separated guitar stem holds. */
+export interface GuitarPresence {
+  readonly guitar_rms: number;
+  readonly mix_rms: number;
+  readonly ratio: number;
+  /** True when the guitar stem is too quiet for a reliable TAB. */
+  readonly weak: boolean;
+}
+
+/** Narrow an unknown JSON value to `GuitarPresence`, or null when its shape is wrong. */
+function asGuitarPresence(value: unknown): GuitarPresence | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const { guitar_rms, mix_rms, ratio, weak } = value as Record<string, unknown>;
+  if (
+    typeof guitar_rms !== "number" ||
+    typeof mix_rms !== "number" ||
+    typeof ratio !== "number" ||
+    typeof weak !== "boolean"
+  ) {
+    return null;
+  }
+  return { guitar_rms, mix_rms, ratio, weak };
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -108,6 +134,11 @@ export interface ApiClient {
   exportFile(name: string, bytes: Uint8Array<ArrayBuffer>): Promise<ExportResult>;
   /** Tokenized URL of a file in a song folder, e.g. mediaUrl(id, "stems/guitar.flac"). */
   mediaUrl(songId: string, relativePath: string): string;
+  /**
+   * The guitar-presence check of a song. Resolves to null when it is missing (songs imported
+   * before the check existed), unreadable or malformed: the check is advisory, never an error.
+   */
+  getGuitarPresence(songId: string): Promise<GuitarPresence | null>;
   /** Tokenized URL of the progress stream of an import job (SSE). */
   jobEventsUrl(jobId: string): string;
 }
@@ -175,6 +206,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     return execute<T>(method, path, { "Content-Type": "application/json" }, JSON.stringify(json));
   }
 
+  const mediaUrl = (songId: string, relativePath: string): string =>
+    withToken(`/media/${encodePath([songId, ...relativePath.split("/")])}`);
+
   return {
     getHealth: () => request<Health>("GET", "/api/health"),
     listSongs: (query = "") =>
@@ -187,8 +221,15 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     },
     getSettings: () => request<Settings>("GET", "/api/settings"),
     putSettings: (settings) => request<Settings>("PUT", "/api/settings", settings),
-    mediaUrl: (songId, relativePath) =>
-      withToken(`/media/${encodePath([songId, ...relativePath.split("/")])}`),
+    mediaUrl,
+    getGuitarPresence: async (songId) => {
+      try {
+        const response = await fetchFn(mediaUrl(songId, "analysis/guitar_presence.json"));
+        return response.ok ? asGuitarPresence(await response.json()) : null;
+      } catch {
+        return null;
+      }
+    },
     jobEventsUrl: (jobId) => withToken(`/api/jobs/${encodePath([jobId])}/events`),
     openAudioDialog: async () => {
       const result = await request<{ path: string | null }>("POST", "/api/dialog/open-audio");

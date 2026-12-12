@@ -1,5 +1,8 @@
-"""Temporary entry point: prints the package version."""
+"""Entry point for ``python -m tabstudio``."""
 
-from tabstudio import __version__
+import sys
 
-print(__version__)
+from tabstudio.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())

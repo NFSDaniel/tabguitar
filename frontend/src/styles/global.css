@@ -220,3 +220,49 @@ input[type="range"] {
   background: var(--bordo-700);
   color: #FFFFFF;
 }
+
+/* TAB view (Step 27). The host paints the app background; alphaTab draws transparently on it. */
+.tab-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.tab-view__host {
+  height: 100%;
+  overflow: auto;
+  overflow-x: hidden;
+}
+
+.tab-view__status {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+}
+
+.tab-view__banner {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--bordo-500);
+  border-radius: 8px;
+  color: var(--text-1);
+}
+
+.tab-view__banner p {
+  margin: 0;
+}

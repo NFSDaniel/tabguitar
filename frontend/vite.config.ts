@@ -1,4 +1,5 @@
 import react from "@vitejs/plugin-react";
+import { resolve } from "node:path";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 
@@ -21,6 +22,17 @@ export default defineConfig(({ mode }) => {
     // The Python server serves frontend/dist at the site root, so assets use absolute paths.
     base: "/",
     plugins: [react()],
+    resolve: {
+      // Import alphaTab's core module instead of the package entry. The entry (alphaTab.mjs) creates
+      // its worker with `new URL("./alphaTab.worker.mjs", import.meta.url)`, which makes Vite emit a
+      // 1.25 MB worker chunk that is never used (useWorkers is false). The core has the same API.
+      alias: [
+        {
+          find: /^@coderline\/alphatab$/,
+          replacement: resolve(import.meta.dirname, "node_modules/@coderline/alphatab/dist/alphaTab.core.mjs"),
+        },
+      ],
+    },
     server: {
       host: "127.0.0.1",
       port: 5173,

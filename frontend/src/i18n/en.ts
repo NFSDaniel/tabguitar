@@ -15,6 +15,10 @@ export const en = {
 
   "tab.label": "Guitar tab",
   "tab.placeholder": "The tab will appear here once a song is open.",
+  "tab.loading": "Loading the tab…",
+  "tab.loadFailed": "The tab could not be loaded.",
+  "tab.beatMismatch": "The tab shows {actual} beats, but the song has {expected} events. The beats and the song do not match, so the cursor would be out of step with the music.",
+  "tab.retry": "Try again",
 
   "mixer.title": "Mixer",
   "mixer.expand": "Expand mixer",

@@ -43,8 +43,11 @@ export interface Settings {
 /** Tuning ids the server accepts for an import. */
 export type TuningId = "standard" | "eb" | "dropd";
 
-/** Which stems feed the guitar transcription. */
-export type GuitarSource = "guitar" | "guitar+other";
+/** Concrete guitar stems that can be transcribed (and reported in `source_used`). */
+export type ConcreteGuitarSource = "guitar" | "guitar+other" | "melodic";
+
+/** Which stems feed the guitar transcription (`"auto"` chooses per song). */
+export type GuitarSource = "auto" | ConcreteGuitarSource;
 
 export interface ImportRequest {
   path: string;
@@ -77,6 +80,8 @@ export interface GuitarPresence {
   readonly ratio: number;
   /** True when the guitar stem is too quiet for a reliable TAB. */
   readonly weak: boolean;
+  /** Which stem source was actually used for the transcription. */
+  readonly source_used: ConcreteGuitarSource;
 }
 
 /** Narrow an unknown JSON value to `GuitarPresence`, or null when its shape is wrong. */
@@ -84,7 +89,7 @@ function asGuitarPresence(value: unknown): GuitarPresence | null {
   if (typeof value !== "object" || value === null) {
     return null;
   }
-  const { guitar_rms, mix_rms, ratio, weak } = value as Record<string, unknown>;
+  const { guitar_rms, mix_rms, ratio, weak, source_used } = value as Record<string, unknown>;
   if (
     typeof guitar_rms !== "number" ||
     typeof mix_rms !== "number" ||
@@ -93,7 +98,11 @@ function asGuitarPresence(value: unknown): GuitarPresence | null {
   ) {
     return null;
   }
-  return { guitar_rms, mix_rms, ratio, weak };
+  const resolvedSource = source_used === undefined ? "guitar" : source_used;
+  if (resolvedSource !== "guitar" && resolvedSource !== "guitar+other" && resolvedSource !== "melodic") {
+    return null;
+  }
+  return { guitar_rms, mix_rms, ratio, weak, source_used: resolvedSource };
 }
 
 export class ApiError extends Error {

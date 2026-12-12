@@ -25,6 +25,7 @@ from tabstudio.transcription import (
     ONSET_THRESHOLD,
     RawNote,
     load_notes_raw,
+    load_notes_raw_source,
     transcribe_raw,
 )
 from tests.support.synth import render
@@ -276,6 +277,38 @@ def test_guitar_plus_other_rejects_different_sample_rates(
     with pytest.raises(ValueError, match="sample rates differ"):
         transcribe_raw(song, guitar_source="guitar+other")
     assert not list(song.glob("*.wav"))
+
+
+def test_melodic_sums_guitar_rest_and_vocals(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    song = _make_song(tmp_path, guitar=np.full(SR // 4, 0.1, dtype=np.float32))
+    _write_stem(song / "stems" / "rest.flac", np.full(SR // 4, 0.2, dtype=np.float32))
+    _write_stem(song / "stems" / "vocals.flac", np.full(SR // 4, 0.3, dtype=np.float32))
+    record: dict[str, Any] = {}
+    _install_fake_predict(monkeypatch, [], record=record)
+
+    transcribe_raw(song, guitar_source="melodic")
+
+    assert np.allclose(record["wav_samples"], 0.6, atol=1e-3)
+    assert load_notes_raw_source(song) == "melodic"
+
+
+def test_auto_resolves_and_records_concrete_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    song = _make_song(tmp_path, guitar=np.full(SR // 4, 0.01, dtype=np.float32))
+    _write_stem(song / "audio" / "mix.flac", np.full(SR // 4, 0.5, dtype=np.float32))
+    _write_stem(song / "analysis" / "other.flac", np.full(SR // 4, 0.01, dtype=np.float32))
+    _write_stem(song / "stems" / "rest.flac", np.full(SR // 4, 0.1, dtype=np.float32))
+    _write_stem(song / "stems" / "vocals.flac", np.full(SR // 4, 0.2, dtype=np.float32))
+    record: dict[str, Any] = {}
+    _install_fake_predict(monkeypatch, [], record=record)
+
+    transcribe_raw(song, guitar_source="auto")
+
+    assert load_notes_raw_source(song) == "melodic"
+    assert np.allclose(record["wav_samples"], 0.31, atol=1e-3)
 
 
 def test_load_notes_raw_rejects_bad_files(tmp_path: Path) -> None:

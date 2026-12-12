@@ -9,9 +9,12 @@ next to ``song.json`` and does not change the song format.
 
 from __future__ import annotations
 
+import contextlib
 import math
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import soundfile as sf
@@ -19,6 +22,7 @@ import soundfile as sf
 from tabstudio.stages import StageStore
 
 GUITAR_STEM = Path("stems") / "guitar.flac"
+OTHER_STEM = Path("analysis") / "other.flac"
 MIX = Path("audio") / "mix.flac"
 OUTPUT = Path("analysis") / "guitar_presence.json"
 
@@ -28,15 +32,18 @@ WEAK_RATIO = 0.12
 
 _BLOCK_FRAMES = 1 << 16
 
+ConcreteGuitarSource = Literal["guitar", "guitar+other", "melodic"]
+
 
 @dataclass(frozen=True)
 class GuitarPresence:
-    """RMS levels of the guitar stem and the mix, their ratio and the weak flag."""
+    """RMS levels of the guitar stem and the mix, their ratio, weak flag and source used."""
 
     guitar_rms: float
     mix_rms: float
     ratio: float
     weak: bool
+    source_used: str = "guitar"
 
 
 def file_rms(path: Path) -> float:
@@ -58,20 +65,86 @@ def file_rms(path: Path) -> float:
     return math.sqrt(total / count) if count > 0 else 0.0
 
 
-def measure(guitar_rms: float, mix_rms: float, threshold: float = WEAK_RATIO) -> GuitarPresence:
+def sum_rms(paths: Sequence[Path]) -> float:
+    """Return the RMS of the sample-wise sum of the audio files in ``paths``.
+
+    Reads in blocks so long songs do not need to fit in memory.
+
+    Raises:
+        ValueError: If ``paths`` is empty.
+        FileNotFoundError: If any path does not exist.
+    """
+    if not paths:
+        raise ValueError("paths must not be empty")
+    for path in paths:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    total = 0.0
+    count = 0
+    with contextlib.ExitStack() as stack:
+        handles = [stack.enter_context(sf.SoundFile(str(p))) for p in paths]
+        while True:
+            chunks = [h.read(_BLOCK_FRAMES, dtype="float32", always_2d=True) for h in handles]
+            max_frames = max(c.shape[0] for c in chunks)
+            if max_frames == 0:
+                break
+            channels = chunks[0].shape[1]
+            acc = np.zeros((max_frames, channels), dtype=np.float64)
+            for chunk in chunks:
+                if chunk.shape[0] > 0:
+                    acc[: chunk.shape[0]] += chunk
+            total += float(np.sum(acc * acc))
+            count += acc.size
+    return math.sqrt(total / count) if count > 0 else 0.0
+
+
+def measure(
+    guitar_rms: float,
+    mix_rms: float,
+    threshold: float = WEAK_RATIO,
+    *,
+    source_used: str = "guitar",
+) -> GuitarPresence:
     """Build a ``GuitarPresence`` from two RMS levels; a silent mix counts as weak guitar."""
     ratio = guitar_rms / mix_rms if mix_rms > 0.0 else 0.0
     return GuitarPresence(
-        guitar_rms=guitar_rms, mix_rms=mix_rms, ratio=ratio, weak=ratio < threshold
+        guitar_rms=guitar_rms,
+        mix_rms=mix_rms,
+        ratio=ratio,
+        weak=ratio < threshold,
+        source_used=source_used,
     )
 
 
-def write_guitar_presence(song_dir: Path) -> GuitarPresence:
+def resolve_guitar_source(song_dir: Path, threshold: float = WEAK_RATIO) -> ConcreteGuitarSource:
+    """Choose the transcription source for ``song_dir`` based on stem-to-mix RMS ratios.
+
+    Uses ``"guitar"`` when ``RMS(guitar) / RMS(mix) >= threshold``, otherwise tries
+    ``"guitar+other"`` against the same threshold, and falls back to ``"melodic"``
+    (guitar + rest + vocals) when neither passes.
+    """
+    mix_rms = file_rms(song_dir / MIX)
+    if mix_rms <= 0.0:
+        return "melodic"
+    guitar_rms = file_rms(song_dir / GUITAR_STEM)
+    if guitar_rms / mix_rms >= threshold:
+        return "guitar"
+    guitar_other_rms = sum_rms((song_dir / GUITAR_STEM, song_dir / OTHER_STEM))
+    if guitar_other_rms / mix_rms >= threshold:
+        return "guitar+other"
+    return "melodic"
+
+
+def write_guitar_presence(song_dir: Path, *, source_used: str = "guitar") -> GuitarPresence:
     """Measure ``stems/guitar.flac`` against ``audio/mix.flac`` and write ``analysis/guitar_presence.json``.
 
     Raises:
         FileNotFoundError: If the guitar stem or the mix is missing.
     """
-    presence = measure(file_rms(song_dir / GUITAR_STEM), file_rms(song_dir / MIX))
+    presence = measure(
+        file_rms(song_dir / GUITAR_STEM),
+        file_rms(song_dir / MIX),
+        source_used=source_used,
+    )
     StageStore(song_dir).atomic_write_json(OUTPUT, asdict(presence))
     return presence

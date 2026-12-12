@@ -1,5 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { ConcreteGuitarSource } from "../api/client";
+import { en } from "../i18n/en";
 import { fakeClient, jsonResponse } from "../test/fakeApi";
 import { TabArea } from "./TabArea";
 
@@ -24,7 +26,13 @@ function clientWith(songId: string, body?: unknown) {
   return fakeClient(routes);
 }
 
-const presence = (weak: boolean) => ({ guitar_rms: 0.02, mix_rms: 0.3, ratio: 0.07, weak });
+const presence = (weak: boolean, source_used?: ConcreteGuitarSource) => ({
+  guitar_rms: 0.02,
+  mix_rms: 0.3,
+  ratio: 0.07,
+  weak,
+  ...(source_used === undefined ? {} : { source_used }),
+});
 
 describe("TabArea heading", () => {
   it("shows 'Artist - Title' once the score is ready", async () => {
@@ -54,8 +62,20 @@ describe("TabArea weak-guitar notice", () => {
   it("warns when the guitar-presence check says the guitar is weak", async () => {
     const { client, fetchFn } = clientWith("s3", presence(true));
     render(<TabArea songId="s3" playback={null} onSeek={vi.fn()} client={client} />);
-    expect(await screen.findByText(WEAK_TEXT)).toBeTruthy();
+    expect(await screen.findByText(en["tab.weakGuitar"])).toBeTruthy();
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the guitar+other weak notice when source_used is guitar+other", async () => {
+    const { client } = clientWith("s3b", presence(true, "guitar+other"));
+    render(<TabArea songId="s3b" playback={null} onSeek={vi.fn()} client={client} />);
+    expect(await screen.findByText(en["tab.weakGuitar.guitarOther"])).toBeTruthy();
+  });
+
+  it("shows the melodic weak notice when source_used is melodic", async () => {
+    const { client } = clientWith("s3c", presence(true, "melodic"));
+    render(<TabArea songId="s3c" playback={null} onSeek={vi.fn()} client={client} />);
+    expect(await screen.findByText(en["tab.weakGuitar.melodic"])).toBeTruthy();
   });
 
   it("shows nothing when the guitar is clear", async () => {

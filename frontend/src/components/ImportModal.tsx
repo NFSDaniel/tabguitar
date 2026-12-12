@@ -17,9 +17,18 @@ const STAGE_LABEL: Record<ImportStage, MessageKey> = {
 };
 
 const SOURCE_LABEL: Record<GuitarSource, MessageKey> = {
+  auto: "import.source.auto",
   guitar: "import.source.guitar",
   "guitar+other": "import.source.guitarOther",
+  melodic: "import.source.melodic",
 };
+
+function guitarSourceOrDefault(value: string): GuitarSource {
+  if (value === "auto" || value === "guitar" || value === "guitar+other" || value === "melodic") {
+    return value;
+  }
+  return "auto";
+}
 
 export interface ImportModalProps {
   client: ApiClient;
@@ -39,7 +48,7 @@ export function ImportModal({ client, filePath, onDone, onClose, createStream }:
   const [title, setTitle] = useState(suggestion.title);
   const [artist, setArtist] = useState(suggestion.artist);
   const [tuning, setTuning] = useState<TuningId>("standard");
-  const [guitarSource, setGuitarSource] = useState<GuitarSource>("guitar");
+  const [guitarSource, setGuitarSource] = useState<GuitarSource>("auto");
 
   // The saved default tuning preselects the select; standard stays when the settings cannot be read.
   useEffect(() => {
@@ -119,7 +128,7 @@ export function ImportModal({ client, filePath, onDone, onClose, createStream }:
             <select
               value={guitarSource}
               onChange={(event) => {
-                setGuitarSource(event.currentTarget.value === "guitar+other" ? "guitar+other" : "guitar");
+                setGuitarSource(guitarSourceOrDefault(event.currentTarget.value));
               }}
             >
               {(Object.keys(SOURCE_LABEL) as GuitarSource[]).map((value) => (

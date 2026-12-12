@@ -5,8 +5,8 @@
 ## Stare curentă
 
 - **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Rămân doar lucruri care cer utilizatorul (B, installer, 39, 42).
-- **Ultimul commit:** vezi `git log` (ultimul: „Fix long titles, clean file-name labels, weak-guitar warning”). Nimic împins pe GitHub.
-- **Decizie deschisă (obiectivul real al clientului):** orice melodie trebuie să dea o partitură de chitară, chiar fără chitară în ea. Avertismentul de chitară slabă e provizoriu; propunerea de fallback automat al sursei de transcriere (schimbă contractul `guitar_source`) așteaptă acordul utilizatorului.
+- **Ultimul commit:** fallback automat al sursei de transcriere (`auto` / `melodic`). Nimic împins pe GitHub.
+- **Notă:** testul pe maneaua din `D:\Downloads\...` nu a putut fi rulat din sandbox (accesul în afara workspace-ului necesită rulare nesandboxată, refuzată de utilizator).
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
 - `git log`: pașii 1–27 comiși (nu doar 1–13, cum credea utilizatorul). Necomis la audit: Pasul 28 (`frontend/src/audio/**`, `frontend/bench.html`, `frontend/engine-dev.html`, `eslint.config.mjs` ignoră `src/audio/vendor`).
@@ -223,4 +223,11 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Verificat real (server Python pe datele temporare, browser built-in): titlul pe un rând, alphaTab nu-l mai desenează; banda de avertizare apare pentru manea; cursorul, auto-scroll-ul și click-ul pe notă merg la fel după schimbarea layout-ului. O primă variantă dădea TAB-ului lățime 0 (`align-items: center` moștenit) → reparată.
 - Neverificat: aspectul în WebView2; ghidurile EN/RO nu menționează încă avertismentul.
 - Reconstruit după commit: `dist\TabStudio` 996 MB, worker-ul înghețat scrie `guitar_presence.json` (date temporare); `dist\TabStudio-Setup-0.1.0.exe` 601 MB (5 min).
+
+### Fallback automat al sursei de transcriere (2026-12-12) PASS
+- Contract (`plan.md` §4): `GuitarSource` extins la `auto|guitar|guitar+other|melodic` (implicit `auto`); `analysis/guitar_presence.json` include `source_used`. `song.json` neschimbat.
+- Backend: `guitar_presence.py` (`sum_rms`, `resolve_guitar_source`, `source_used`), `transcription.py` (`STAGE_VERSION=2`, `melodic` = guitar+rest+vocals, `load_notes_raw_source`), `pipeline.py` (rezolvare `auto` după `separate`, cheie de cache pe sursa aleasă, `source_used` în `guitar_presence.json`), `cli.py` + `jobs.py` (implicit `auto`).
+- Frontend (subagent): `client.ts` (`GuitarSource`, `ConcreteGuitarSource`, `source_used` cu fallback `"guitar"` pentru melodii vechi), `ImportModal.tsx` (implicit `auto`), `TabArea.tsx` + `en.ts` (mesaje per `source_used`).
+- Poarta: `pytest -q` 816 passed, 1 skipped (cu slow); `ruff check` + `ruff format --check` curate; frontend `typecheck`, `lint`, `vitest` (42 fișiere, 367 teste), `build` OK.
+- Neverificat: rularea pe maneaua din `D:\Downloads\...` (sandbox fără acces la `D:\Downloads`, comanda nesandboxată refuzată).
 

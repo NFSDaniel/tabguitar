@@ -19,20 +19,24 @@ import numpy as np
 import soundfile as sf
 
 from tabstudio.audio_io import read_audio
+from tabstudio.guitar_presence import ConcreteGuitarSource, resolve_guitar_source
 from tabstudio.models import basic_pitch_model_path
 from tabstudio.stages import StageStore
 
-GuitarSource = Literal["guitar", "guitar+other"]
+GuitarSource = Literal["auto", "guitar", "guitar+other", "melodic"]
 
 ONSET_THRESHOLD = 0.3
 FRAME_THRESHOLD = 0.2
 MIN_NOTE_LENGTH_MS = 50.0
 NOTES_RAW_FORMAT_VERSION = 1
-STAGE_VERSION = 1
+STAGE_VERSION = 2
 
 _GUITAR_SOURCES: tuple[str, ...] = get_args(GuitarSource)
+_CONCRETE_SOURCES: tuple[str, ...] = get_args(ConcreteGuitarSource)
 _GUITAR_STEM = Path("stems") / "guitar.flac"
 _OTHER_STEM = Path("analysis") / "other.flac"
+_REST_STEM = Path("stems") / "rest.flac"
+_VOCALS_STEM = Path("stems") / "vocals.flac"
 _NOTES_RAW = Path("analysis") / "notes_raw.json"
 _TEMP_WAV = "transcribe_tmp.wav"
 
@@ -48,22 +52,27 @@ class RawNote:
 
 
 def transcribe_raw(song_dir: Path, *, guitar_source: GuitarSource) -> list[RawNote]:
-    """Transcribe the guitar stem of ``song_dir`` and store the raw notes as JSON.
+    """Transcribe the chosen stem mix of ``song_dir`` and store the raw notes as JSON.
 
-    With ``"guitar+other"`` the ``analysis/other.flac`` track is added to the guitar
-    stem before transcription. The notes are sorted by (start, midi, end), written
-    atomically to ``analysis/notes_raw.json`` and returned. The temporary WAV is
-    removed on success and on failure.
+    With ``"auto"`` the source is chosen via ``resolve_guitar_source``; ``"guitar+other"``
+    adds ``analysis/other.flac`` and ``"melodic"`` adds ``stems/rest.flac`` and
+    ``stems/vocals.flac``. The resolved source is recorded in ``analysis/notes_raw.json``.
+    The notes are sorted by (start, midi, end), written atomically to
+    ``analysis/notes_raw.json`` and returned. The temporary WAV is removed on success
+    and on failure.
 
     Raises:
-        ValueError: If ``guitar_source`` is unknown or the two stems differ in sample rate.
+        ValueError: If ``guitar_source`` is unknown or the stems differ in sample rate.
         FileNotFoundError: If a required stem file is missing.
         ModelMissingError: If the Basic Pitch model file is not available offline.
     """
     if guitar_source not in _GUITAR_SOURCES:
         raise ValueError(f"guitar_source must be one of {_GUITAR_SOURCES}, got {guitar_source!r}")
     song = Path(song_dir)
-    mono, sample_rate = _load_mono_mix(song, guitar_source)
+    resolved_source: ConcreteGuitarSource = (
+        resolve_guitar_source(song) if guitar_source == "auto" else guitar_source
+    )
+    mono, sample_rate = _load_mono_mix(song, resolved_source)
     model_path = basic_pitch_model_path()
 
     from basic_pitch import inference
@@ -88,7 +97,7 @@ def transcribe_raw(song_dir: Path, *, guitar_source: GuitarSource) -> list[RawNo
     )
     payload = {
         "format_version": NOTES_RAW_FORMAT_VERSION,
-        "guitar_source": guitar_source,
+        "guitar_source": resolved_source,
         "onset_threshold": ONSET_THRESHOLD,
         "frame_threshold": FRAME_THRESHOLD,
         "min_note_length_ms": MIN_NOTE_LENGTH_MS,
@@ -125,21 +134,48 @@ def load_notes_raw(song_dir: Path) -> list[RawNote]:
         raise ValueError(f"Malformed notes_raw.json in {song_dir}") from exc
 
 
-def _load_mono_mix(song: Path, guitar_source: GuitarSource) -> tuple[np.ndarray, int]:
+def load_notes_raw_source(song_dir: Path) -> ConcreteGuitarSource | None:
+    """Return the concrete ``guitar_source`` recorded in ``analysis/notes_raw.json``, if any."""
+    path = Path(song_dir) / _NOTES_RAW
+    if not path.is_file():
+        return None
+    try:
+        payload: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    source = payload.get("guitar_source")
+    return source if source in _CONCRETE_SOURCES else None
+
+
+def _load_mono_mix(song: Path, guitar_source: ConcreteGuitarSource) -> tuple[np.ndarray, int]:
     """Return the mono signal to transcribe and its sample rate."""
     guitar, sample_rate = read_audio(song / _GUITAR_STEM)
-    mix = guitar
+    extra_paths: tuple[Path, ...] = ()
     if guitar_source == "guitar+other":
-        other, other_rate = read_audio(song / _OTHER_STEM)
-        if other_rate != sample_rate:
+        extra_paths = (song / _OTHER_STEM,)
+    elif guitar_source == "melodic":
+        extra_paths = (song / _REST_STEM, song / _VOCALS_STEM)
+    mix = _sum_stems(guitar, sample_rate, extra_paths)
+    return mix.mean(axis=1).astype(np.float32), sample_rate
+
+
+def _sum_stems(base: np.ndarray, base_rate: int, extra_paths: tuple[Path, ...]) -> np.ndarray:
+    """Sum ``base`` with each stem in ``extra_paths`` and peak-normalize if above 1.0."""
+    mix = base
+    for path in extra_paths:
+        stem, stem_rate = read_audio(path)
+        if stem_rate != base_rate:
             raise ValueError(
-                f"Stem sample rates differ: guitar {sample_rate} Hz, other {other_rate} Hz"
+                f"Stem sample rates differ: guitar {base_rate} Hz, {path.name} {stem_rate} Hz"
             )
-        mix = _sum_padded(guitar, other)
+        mix = _sum_padded(mix, stem)
+    if extra_paths:
         peak = float(np.max(np.abs(mix))) if mix.size else 0.0
         if peak > 1.0:
             mix = mix / peak
-    return mix.mean(axis=1).astype(np.float32), sample_rate
+    return mix
 
 
 def _sum_padded(first: np.ndarray, second: np.ndarray) -> np.ndarray:

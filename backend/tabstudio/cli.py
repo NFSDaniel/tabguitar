@@ -39,7 +39,7 @@ EXIT_USAGE = 2
 EXIT_INTERRUPTED = 130
 
 DEFAULT_TUNING = "standard"
-DEFAULT_GUITAR_SOURCE = "guitar"
+DEFAULT_GUITAR_SOURCE = "auto"
 DEFAULT_BEAT_SOURCE = "mix"
 
 PipelineRunner = Callable[[Path | str, PipelineOptions, Emit], Song]

@@ -19,7 +19,7 @@ import logging
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, get_args
@@ -39,7 +39,13 @@ from tabstudio.beats import BeatSource, build_beat_grid, load_beats_raw
 from tabstudio.cleanup import clean_notes
 from tabstudio.click import render_click
 from tabstudio.fretboard import assign_positions
-from tabstudio.guitar_presence import write_guitar_presence
+from tabstudio.guitar_presence import (
+    GUITAR_STEM,
+    MIX,
+    OTHER_STEM,
+    resolve_guitar_source,
+    write_guitar_presence,
+)
 from tabstudio.models import ModelMissingError
 from tabstudio.quantize import quantize
 from tabstudio.song_model import (
@@ -55,7 +61,7 @@ from tabstudio.song_model import (
     validate,
 )
 from tabstudio.stages import StageStore, stage_key
-from tabstudio.transcription import GuitarSource, load_notes_raw
+from tabstudio.transcription import GuitarSource, load_notes_raw, load_notes_raw_source
 
 __all__ = [
     "CACHED_STAGES",
@@ -136,7 +142,7 @@ class PipelineOptions:
 
     Attributes:
         tuning: Name of a tuning in ``song_model.TUNINGS``.
-        guitar_source: ``"guitar"`` or ``"guitar+other"`` for transcription.
+        guitar_source: ``"auto"``, ``"guitar"``, ``"guitar+other"`` or ``"melodic"`` for transcription.
         beat_source: ``"mix"`` or ``"drums"`` for beat tracking.
         title: Song title; defaults to the input file name without its suffix.
         artist: Artist name; empty by default.
@@ -147,7 +153,7 @@ class PipelineOptions:
     """
 
     tuning: str = "standard"
-    guitar_source: GuitarSource = "guitar"
+    guitar_source: GuitarSource = "auto"
     beat_source: BeatSource = "mix"
     title: str | None = None
     artist: str = ""
@@ -263,7 +269,16 @@ def _execute(
     completed = 0.0
     for name in STAGE_ORDER:
         weight = STAGE_WEIGHTS[name]
+        stage_opts = opts
         key = keys.get(name)
+        if (
+            name == "transcribe_raw"
+            and opts.guitar_source == "auto"
+            and _has_presence_stems(song_dir)
+        ):
+            resolved = resolve_guitar_source(song_dir)
+            stage_opts = replace(opts, guitar_source=resolved)
+            key = _transcribe_stage_key(keys["separate"], resolved)
         if key is not None and not opts.force and store.is_done(name, key):
             emit({"type": "stage", "stage": name, "state": "skipped"})
             _LOGGER.info("Stage %s skipped, cache is valid", name)
@@ -278,7 +293,7 @@ def _execute(
             input_path=source,
             song_dir=song_dir,
             song_id=song_id,
-            opts=opts,
+            opts=stage_opts,
             report=_make_reporter(emit, name, completed, weight),
         )
         started = time.perf_counter()
@@ -299,6 +314,30 @@ def _execute(
     return song
 
 
+def _has_presence_stems(song_dir: Path) -> bool:
+    """Return True when the stems needed to resolve ``"auto"`` guitar source exist."""
+    return (
+        (song_dir / GUITAR_STEM).is_file()
+        and (song_dir / OTHER_STEM).is_file()
+        and (song_dir / MIX).is_file()
+    )
+
+
+def _transcribe_stage_key(separate_key: str, guitar_source: GuitarSource) -> str:
+    """Return the cache key for ``transcribe_raw`` with a concrete or requested source."""
+    return stage_key(
+        "transcribe_raw",
+        transcription.STAGE_VERSION,
+        {
+            "guitar_source": guitar_source,
+            "onset_threshold": transcription.ONSET_THRESHOLD,
+            "frame_threshold": transcription.FRAME_THRESHOLD,
+            "min_note_length_ms": transcription.MIN_NOTE_LENGTH_MS,
+        },
+        [separate_key],
+    )
+
+
 def _stage_keys(song_id: str, opts: PipelineOptions) -> dict[str, str]:
     """Return the cache key of every cached stage, computed from its upstream keys."""
     decode_key = stage_key("decode", _DECODE_STAGE_VERSION, {"source_sha256": song_id}, [])
@@ -308,17 +347,7 @@ def _stage_keys(song_id: str, opts: PipelineOptions) -> dict[str, str]:
         {"model": _MODEL_NAME, "shifts": _SHIFTS, "overlap": _OVERLAP},
         [decode_key],
     )
-    transcribe_key = stage_key(
-        "transcribe_raw",
-        transcription.STAGE_VERSION,
-        {
-            "guitar_source": opts.guitar_source,
-            "onset_threshold": transcription.ONSET_THRESHOLD,
-            "frame_threshold": transcription.FRAME_THRESHOLD,
-            "min_note_length_ms": transcription.MIN_NOTE_LENGTH_MS,
-        },
-        [separate_key],
-    )
+    transcribe_key = _transcribe_stage_key(separate_key, opts.guitar_source)
     beat_upstream = decode_key if opts.beat_source == "mix" else separate_key
     beats_key = stage_key(
         "beats",
@@ -506,7 +535,10 @@ def _build_song_stage(ctx: StageContext) -> None:
     StageStore(song_dir).atomic_write_bytes(
         song_dir / "song.alphatex", to_alphatex(song).encode("utf-8")
     )
-    write_guitar_presence(song_dir)
+    source_used = load_notes_raw_source(song_dir) or (
+        ctx.opts.guitar_source if ctx.opts.guitar_source != "auto" else "guitar"
+    )
+    write_guitar_presence(song_dir, source_used=source_used)
     # song.json is written last, so its presence means the other outputs are complete.
     save_song(song, song_dir / "song.json")
 

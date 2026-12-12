@@ -1,7 +1,7 @@
 import type { model } from "@coderline/alphatab";
 import { useEffect, useRef, useState } from "react";
-import { type ApiClient, getApiClient } from "../api/client";
-import { t } from "../i18n/t";
+import { type ApiClient, type ConcreteGuitarSource, getApiClient } from "../api/client";
+import { type MessageKey, t } from "../i18n/t";
 import type { Playback } from "../player/usePlayer";
 import { startCursorLoop } from "../sync/cursorLoop";
 import { tickToTime } from "../sync/sync";
@@ -20,6 +20,12 @@ export interface TabAreaProps {
   client?: ApiClient;
 }
 
+const WEAK_NOTICE_KEY: Record<ConcreteGuitarSource, MessageKey> = {
+  guitar: "tab.weakGuitar",
+  "guitar+other": "tab.weakGuitar.guitarOther",
+  melodic: "tab.weakGuitar.melodic",
+};
+
 /** A layout tagged with the song it belongs to, so a layout of an earlier song is never used. */
 type SongLayout = TabLayout & { readonly songId: string };
 
@@ -27,7 +33,7 @@ type SongLayout = TabLayout & { readonly songId: string };
 export function TabArea({ songId, playback, onSeek, onScoreReady, client }: TabAreaProps) {
   const [layout, setLayout] = useState<SongLayout | null>(null);
   const [heading, setHeading] = useState<{ songId: string; text: string } | null>(null);
-  const [weakGuitar, setWeakGuitar] = useState<string | null>(null);
+  const [weakNotice, setWeakNotice] = useState<{ songId: string; key: MessageKey } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
 
@@ -40,7 +46,9 @@ export function TabArea({ songId, playback, onSeek, onScoreReady, client }: TabA
     const life = { disposed: false };
     void resolvedClient.getGuitarPresence(songId).then((presence) => {
       if (!life.disposed) {
-        setWeakGuitar(presence?.weak === true ? songId : null);
+        setWeakNotice(
+          presence?.weak === true ? { songId, key: WEAK_NOTICE_KEY[presence.source_used] } : null,
+        );
       }
     });
     return () => {
@@ -83,9 +91,9 @@ export function TabArea({ songId, playback, onSeek, onScoreReady, client }: TabA
           {heading.text}
         </h1>
       )}
-      {weakGuitar === songId && (
+      {weakNotice !== null && weakNotice.songId === songId && (
         <p className="tab-notice" role="status">
-          {t("tab.weakGuitar")}
+          {t(weakNotice.key)}
         </p>
       )}
       <div className="tab-stage" ref={stageRef}>

@@ -70,6 +70,36 @@ describe("ImportModal options", () => {
     });
   });
 
+  it("defaults guitar source to auto", async () => {
+    const { fetchFn } = renderImport();
+    expect(screen.getByLabelText<HTMLSelectElement>(en["import.field.guitarSource"]).value).toBe("auto");
+
+    submitWithDefaults();
+    await waitFor(() => {
+      expect(fetchFn.mock.calls.some(([input]) => urlOf(input) === "/api/import")).toBe(true);
+    });
+    const importCall = fetchFn.mock.calls.find(([input]) => urlOf(input) === "/api/import");
+    const sent = importCall?.[1]?.body;
+    expect(typeof sent === "string" ? (JSON.parse(sent) as unknown) : null).toMatchObject({
+      guitar_source: "auto",
+    });
+  });
+
+  it("allows selecting melodic as the guitar source", async () => {
+    const { fetchFn } = renderImport();
+    fireEvent.change(screen.getByLabelText(en["import.field.guitarSource"]), { target: { value: "melodic" } });
+    submitWithDefaults();
+
+    await waitFor(() => {
+      expect(fetchFn.mock.calls.some(([input]) => urlOf(input) === "/api/import")).toBe(true);
+    });
+    const importCall = fetchFn.mock.calls.find(([input]) => urlOf(input) === "/api/import");
+    const sent = importCall?.[1]?.body;
+    expect(typeof sent === "string" ? (JSON.parse(sent) as unknown) : null).toMatchObject({
+      guitar_source: "melodic",
+    });
+  });
+
   it("starts the import with the chosen options and the edited title", async () => {
     const { fetchFn } = renderImport();
     await waitFor(() => {

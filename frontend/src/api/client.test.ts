@@ -93,13 +93,35 @@ describe("createApiClient", () => {
     );
   });
 
-  it("reads the guitar-presence check from the song folder", async () => {
+  it("reads the guitar-presence check from the song folder and defaults missing source_used to guitar", async () => {
     const body = { guitar_rms: 0.02, mix_rms: 0.3, ratio: 0.07, weak: true };
     const fetchFn = mockFetch(jsonResponse(body));
     const client = createApiClient({ token: "tok", fetchFn });
 
-    await expect(client.getGuitarPresence("song1")).resolves.toEqual(body);
+    await expect(client.getGuitarPresence("song1")).resolves.toEqual({ ...body, source_used: "guitar" });
     expect(fetchFn).toHaveBeenCalledWith("/media/song1/analysis/guitar_presence.json?t=tok");
+  });
+
+  it("accepts melodic and guitar+other as source_used and rejects invalid values", async () => {
+    const base = { guitar_rms: 0.02, mix_rms: 0.3, ratio: 0.07, weak: true };
+
+    const melodic = createApiClient({
+      token: "tok",
+      fetchFn: mockFetch(jsonResponse({ ...base, source_used: "melodic" })),
+    });
+    await expect(melodic.getGuitarPresence("s")).resolves.toEqual({ ...base, source_used: "melodic" });
+
+    const guitarOther = createApiClient({
+      token: "tok",
+      fetchFn: mockFetch(jsonResponse({ ...base, source_used: "guitar+other" })),
+    });
+    await expect(guitarOther.getGuitarPresence("s")).resolves.toEqual({ ...base, source_used: "guitar+other" });
+
+    const invalid = createApiClient({
+      token: "tok",
+      fetchFn: mockFetch(jsonResponse({ ...base, source_used: "auto" })),
+    });
+    await expect(invalid.getGuitarPresence("s")).resolves.toBeNull();
   });
 
   it("treats a missing, malformed or unreachable guitar-presence check as null", async () => {

@@ -6,6 +6,7 @@ expects. The slow tests run the real stages on a 10 s synthetic mix.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import time
@@ -14,6 +15,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import soundfile as sf
 from tabstudio import beats as beats_module
 from tabstudio import paths, pipeline, transcription
 from tabstudio.audio_io import (
@@ -109,12 +111,21 @@ def _minimal_song(
     )
 
 
+def _make_silent_flac() -> bytes:
+    buf = io.BytesIO()
+    sf.write(buf, np.zeros((16, 2), dtype=np.float32), SR, format="FLAC", subtype="PCM_24")
+    return buf.getvalue()
+
+
+_SILENT_FLAC = _make_silent_flac()
+
+
 def _write_outputs(song_dir: Path, name: str) -> None:
     """Create the files a real run of ``name`` would leave behind."""
     for relative in STAGE_OUTPUTS[name]:
         target = song_dir / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"fake")
+        target.write_bytes(_SILENT_FLAC if relative.endswith(".flac") else b"fake")
 
 
 def _fake_stages(
@@ -260,6 +271,41 @@ def test_guitar_source_change_reruns_transcription_and_build_only(
     _run(source, PipelineOptions(guitar_source="guitar+other"), _fake_stages(calls))
 
     assert calls == ["transcribe_raw", "build_song"]
+
+
+def test_auto_resolves_source_and_shares_cache_with_concrete_source(
+    data_root: Path, source: Path
+) -> None:
+    def separate_with_weak_guitar(ctx: Any) -> None:
+        t = np.arange(SR // 2) / SR
+        quiet = np.stack([0.02 * np.sin(2.0 * np.pi * 220.0 * t)] * 2, axis=1).astype(np.float32)
+        loud = np.stack([0.5 * np.sin(2.0 * np.pi * 220.0 * t)] * 2, axis=1).astype(np.float32)
+        write_flac(ctx.song_dir / "stems" / "guitar.flac", quiet, SR)
+        write_flac(ctx.song_dir / "stems" / "vocals.flac", loud, SR)
+        write_flac(ctx.song_dir / "stems" / "bass.flac", quiet, SR)
+        write_flac(ctx.song_dir / "stems" / "drums.flac", quiet, SR)
+        write_flac(ctx.song_dir / "stems" / "rest.flac", quiet, SR)
+        write_flac(ctx.song_dir / "analysis" / "other.flac", quiet, SR)
+        write_flac(ctx.song_dir / "audio" / "mix.flac", loud, SR)
+
+    seen_sources: list[str] = []
+    stages = dict(_fake_stages([]))
+    stages["separate"] = separate_with_weak_guitar
+
+    def record_transcribe(ctx: Any) -> None:
+        seen_sources.append(ctx.opts.guitar_source)
+        _fake_stages([])["transcribe_raw"](ctx)
+
+    stages["transcribe_raw"] = record_transcribe
+
+    run_pipeline(source, PipelineOptions(guitar_source="auto"), lambda _: None, stages=stages)
+    assert seen_sources == ["melodic"]
+
+    calls: list[str] = []
+    run_pipeline(
+        source, PipelineOptions(guitar_source="melodic"), lambda _: None, stages=_fake_stages(calls)
+    )
+    assert calls == ["build_song"]
 
 
 def test_beat_source_change_reruns_beats_and_build_only(data_root: Path, source: Path) -> None:
@@ -410,7 +456,7 @@ KEY_INPUT_CASES: list[tuple[Any, str, Any, list[str]]] = [
     (pipeline, "_MODEL_NAME", "other_model", ["separate", "transcribe_raw"]),
     (pipeline, "_SHIFTS", 2, ["separate", "transcribe_raw"]),
     (pipeline, "_OVERLAP", 0.5, ["separate", "transcribe_raw"]),
-    (transcription, "STAGE_VERSION", 2, ["transcribe_raw"]),
+    (transcription, "STAGE_VERSION", 99, ["transcribe_raw"]),
     (transcription, "ONSET_THRESHOLD", 0.4, ["transcribe_raw"]),
     (transcription, "FRAME_THRESHOLD", 0.3, ["transcribe_raw"]),
     (transcription, "MIN_NOTE_LENGTH_MS", 80.0, ["transcribe_raw"]),
@@ -586,8 +632,9 @@ def test_real_stages_cache_and_tuning_change(data_root: Path, tmp_path: Path) ->
     presence = json.loads(
         (paths.song_dir(song.song_id) / "analysis" / "guitar_presence.json").read_text("utf-8")
     )
-    assert set(presence) == {"guitar_rms", "mix_rms", "ratio", "weak"}
+    assert set(presence) == {"guitar_rms", "mix_rms", "ratio", "weak", "source_used"}
     assert presence["mix_rms"] > 0.0
+    assert presence["source_used"] in {"guitar", "guitar+other", "melodic"}
 
     second: list[dict[str, Any]] = []
     started = time.perf_counter()

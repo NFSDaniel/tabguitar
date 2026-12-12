@@ -103,7 +103,7 @@ class ImportOptions:
 
     Attributes:
         tuning: A tuning name from ``song_model.TUNINGS``.
-        guitar_source: ``"guitar"`` or ``"guitar+other"``.
+        guitar_source: ``"auto"``, ``"guitar"``, ``"guitar+other"`` or ``"melodic"``.
         beat_source: ``"mix"`` or ``"drums"``.
         title: Optional song title; None lets the worker use the file name.
         artist: Optional artist name; empty by default.

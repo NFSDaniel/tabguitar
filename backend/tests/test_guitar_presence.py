@@ -12,10 +12,13 @@ from tabstudio.audio_io import CANONICAL_SR, write_flac
 from tabstudio.guitar_presence import (
     GUITAR_STEM,
     MIX,
+    OTHER_STEM,
     OUTPUT,
     WEAK_RATIO,
     file_rms,
     measure,
+    resolve_guitar_source,
+    sum_rms,
     write_guitar_presence,
 )
 
@@ -27,9 +30,10 @@ def _sine(amplitude: float, seconds: float = 3.0, freq: float = 220.0) -> np.nda
     return np.stack([mono, mono], axis=1)
 
 
-def _song(tmp_path: Path, guitar_amp: float, mix_amp: float) -> Path:
+def _song(tmp_path: Path, guitar_amp: float, mix_amp: float, other_amp: float = 0.0) -> Path:
     song_dir = tmp_path / "song"
     write_flac(song_dir / GUITAR_STEM, _sine(guitar_amp), CANONICAL_SR)
+    write_flac(song_dir / OTHER_STEM, _sine(other_amp), CANONICAL_SR)
     write_flac(song_dir / MIX, _sine(mix_amp), CANONICAL_SR)
     return song_dir
 
@@ -69,6 +73,7 @@ def test_write_guitar_presence_quiet_guitar_is_weak(tmp_path: Path) -> None:
         "mix_rms": presence.mix_rms,
         "ratio": presence.ratio,
         "weak": True,
+        "source_used": "guitar",
     }
     assert not (song_dir / OUTPUT).with_name(OUTPUT.name + ".tmp").exists()
 
@@ -86,3 +91,25 @@ def test_write_guitar_presence_missing_stem_raises_and_writes_nothing(tmp_path: 
     with pytest.raises(FileNotFoundError):
         write_guitar_presence(song_dir)
     assert not (song_dir / OUTPUT).exists()
+
+
+def test_sum_rms_adds_signals_before_rms(tmp_path: Path) -> None:
+    first = tmp_path / "a.flac"
+    second = tmp_path / "b.flac"
+    write_flac(first, _sine(0.2, freq=220.0), CANONICAL_SR)
+    write_flac(second, _sine(0.3, freq=220.0), CANONICAL_SR)
+    assert sum_rms((first, second)) == pytest.approx(0.5 / math.sqrt(2.0), rel=1e-3)
+
+
+def test_resolve_guitar_source_chooses_by_threshold(tmp_path: Path) -> None:
+    clear = _song(tmp_path / "clear", guitar_amp=0.12, mix_amp=1.0, other_amp=0.0)
+    assert resolve_guitar_source(clear) == "guitar"
+
+    with_other = _song(tmp_path / "other", guitar_amp=0.05, mix_amp=1.0, other_amp=0.10)
+    assert resolve_guitar_source(with_other) == "guitar+other"
+
+    melodic = _song(tmp_path / "melodic", guitar_amp=0.05, mix_amp=1.0, other_amp=0.04)
+    assert resolve_guitar_source(melodic) == "melodic"
+
+    silent = _song(tmp_path / "silent", guitar_amp=0.0, mix_amp=0.0, other_amp=0.0)
+    assert resolve_guitar_source(silent) == "melodic"

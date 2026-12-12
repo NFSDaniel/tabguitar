@@ -16,10 +16,16 @@ dependencies = [
     "onnxruntime",
     # resampy (via basic-pitch) imports pkg_resources, which only ships in setuptools < 81.
     "setuptools<81",
+    "starlette==1.10.0",
+    "uvicorn==0.56.0",
 ]
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = [
+    "httpx==0.29.0",
+    "pytest",
+    "ruff",
+]
 
 [build-system]
 requires = ["hatchling"]

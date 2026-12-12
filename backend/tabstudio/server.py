@@ -9,14 +9,18 @@ the cross-origin isolation headers required by the audio engine.
 import asyncio
 import json
 import logging
+import os
+import re
 import secrets
 import socket
+import tempfile
 import threading
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import parse_qs
 
 import uvicorn
@@ -57,6 +61,14 @@ _SONG_SUMMARY_FIELDS = (
 )
 # Seconds between SSE keep-alive comments while a job is silent. Tests may lower it.
 SSE_KEEPALIVE_SEC = 15.0
+# Largest accepted body of POST /api/export. Tests may lower it.
+EXPORT_MAX_BYTES = 16 * 1024 * 1024
+EXPORT_EXTENSIONS: frozenset[str] = frozenset({".gp", ".gp5", ".txt"})
+DEFAULT_EXPORT_NAME = "tabstudio-export.txt"
+_EXPORT_STEM_MAX = 120
+_FILENAME_FORBIDDEN: frozenset[str] = frozenset('<>:"/\\|?*')
+# Unicode control (Cc) and format (Cf, e.g. bidi overrides) characters never belong in a name.
+_HIDDEN_CATEGORIES: frozenset[str] = frozenset({"Cc", "Cf"})
 
 _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("Cross-Origin-Opener-Policy", "same-origin"),
@@ -94,6 +106,13 @@ _RESERVED_NAMES: frozenset[str] = frozenset(
     | {f"LPT{i}" for i in range(1, 10)}
 )
 _FORBIDDEN_CHARS: frozenset[str] = frozenset('\\:<>"|?*')
+# Export names also refuse the superscript COM/LPT variants and the console device names.
+_EXPORT_RESERVED_NAMES: frozenset[str] = (
+    _RESERVED_NAMES
+    | {f"COM{d}" for d in "¹²³"}
+    | {f"LPT{d}" for d in "¹²³"}
+    | {"CONIN$", "CONOUT$", "CLOCK$"}
+)
 
 
 def _is_safe_component(part: str) -> bool:
@@ -496,7 +515,156 @@ async def _put_settings(request: Request) -> Response:
     return JSONResponse(updated.to_dict())
 
 
-def create_app(token: str, port: int, job_manager: jobs.JobManager | None = None) -> Starlette:
+class DialogUnavailableError(RuntimeError):
+    """No native dialog can be shown right now, for example before the window exists."""
+
+
+class DialogProvider(Protocol):
+    """Native file dialogs used by the desktop window. Tests inject a fake one.
+
+    Both methods block until the user answers, so the server calls them in a worker
+    thread. They return the chosen path, or None when the user cancels.
+    """
+
+    def open_audio(self) -> str | None:
+        """Ask for one audio file to import and return its path, or None."""
+        ...
+
+    def save_export(self, suggested_name: str) -> str | None:
+        """Ask where to save an export, offering ``suggested_name``; return a path or None."""
+        ...
+
+
+def sanitize_export_name(raw: str) -> str | None:
+    """Turn a client-supplied file name into a safe Windows file name, or return None.
+
+    Directory parts, control characters and characters that Windows forbids in file names
+    are removed. The extension must be in ``EXPORT_EXTENSIONS`` (compared without case).
+    Device names such as ``CON`` get a leading underscore.
+
+    Returns:
+        The cleaned file name, or None if nothing usable or the extension is not allowed.
+    """
+    last_part = re.split(r"[\\/]", raw)[-1]
+    cleaned = "".join(
+        ch
+        for ch in last_part
+        if ch not in _FILENAME_FORBIDDEN and unicodedata.category(ch) not in _HIDDEN_CATEGORIES
+    )
+    stem, suffix = os.path.splitext(cleaned.strip(" ."))
+    suffix = suffix.lower()
+    if suffix not in EXPORT_EXTENSIONS:
+        return None
+    stem = stem.strip(" .")[:_EXPORT_STEM_MAX]
+    if not stem:
+        return None
+    if stem.split(".", 1)[0].upper() in _EXPORT_RESERVED_NAMES:
+        stem = f"_{stem}"
+    return f"{stem}{suffix}"
+
+
+def _dialogs(request: Request) -> DialogProvider | None:
+    """Return the dialog provider the application was created with, if any."""
+    provider: DialogProvider | None = request.app.state.dialogs
+    return provider
+
+
+def _dialog_unavailable() -> JSONResponse:
+    """Return the 503 answer used when no native dialog can be shown."""
+    return _error(503, "dialog_unavailable", "A file dialog is not available")
+
+
+async def _open_audio(request: Request) -> Response:
+    """Show the Open dialog for audio files and answer with the chosen path or null."""
+    provider = _dialogs(request)
+    if provider is None:
+        return _dialog_unavailable()
+    try:
+        path = await asyncio.to_thread(provider.open_audio)
+    except DialogUnavailableError:
+        return _dialog_unavailable()
+    return JSONResponse({"path": path})
+
+
+async def _read_capped(request: Request, limit: int) -> bytes | None:
+    """Read the whole request body, or return None as soon as it exceeds ``limit`` bytes."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _write_export(target: Path, data: bytes) -> None:
+    """Write ``data`` to ``target`` through a uniquely named temp file and an atomic rename.
+
+    The temp file is created with ``mkstemp`` in the same folder, so an existing user file
+    such as ``notes.txt.tmp`` is never overwritten. It is removed if anything fails.
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+async def _export(request: Request) -> Response:
+    """Save the posted bytes to a file the user picks in a Save-As dialog.
+
+    The file name comes from ``?name=`` (sanitised, see ``sanitize_export_name``). The
+    body is read first, so a rejected request never opens a dialog. The chosen path must
+    have an allowed extension, otherwise nothing is written.
+    """
+    provider = _dialogs(request)
+    if provider is None:
+        return _dialog_unavailable()
+    name = sanitize_export_name(request.query_params.get("name", DEFAULT_EXPORT_NAME))
+    if name is None:
+        return _error(400, "invalid_name", "The export file name or extension is not allowed")
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > EXPORT_MAX_BYTES:
+        return _error(413, "too_large", "The export is too large")
+    body = await _read_capped(request, EXPORT_MAX_BYTES)
+    if body is None:
+        return _error(413, "too_large", "The export is too large")
+    if not body:
+        return _error(400, "empty_body", "The export is empty")
+    try:
+        chosen = await asyncio.to_thread(provider.save_export, name)
+    except DialogUnavailableError:
+        return _dialog_unavailable()
+    if chosen is None:
+        return JSONResponse({"saved_path": None})
+    target = Path(chosen)
+    if target.name and not target.suffix:
+        # The user typed a name without an extension: use the extension of the suggestion.
+        target = target.with_name(target.name.rstrip(".") + Path(name).suffix)
+    if not target.is_absolute() or target.suffix.lower() not in EXPORT_EXTENSIONS:
+        return _error(400, "invalid_extension", "The file must have an allowed extension")
+    try:
+        _write_export(target, body)
+    except OSError as exc:
+        logger.error("Cannot write the export: %s", exc)
+        return _error(500, "export_failed", "The file could not be saved")
+    logger.info("Exported %d bytes", len(body))
+    return JSONResponse({"saved_path": str(target)})
+
+
+def create_app(
+    token: str,
+    port: int,
+    job_manager: jobs.JobManager | None = None,
+    dialogs: DialogProvider | None = None,
+) -> Starlette:
     """Build the TabStudio HTTP application bound to one token and one port.
 
     Args:
@@ -504,6 +672,7 @@ def create_app(token: str, port: int, job_manager: jobs.JobManager | None = None
         port: The loopback port the server listens on; it is the only port accepted in
             the ``Host`` header.
         job_manager: The import job manager. A new one is created if None.
+        dialogs: Native file dialogs. Without them the dialog and export routes answer 503.
 
     Returns:
         A Starlette application with the security middleware installed.
@@ -514,6 +683,8 @@ def create_app(token: str, port: int, job_manager: jobs.JobManager | None = None
         Route("/api/songs/{song_id}", _get_song, methods=["GET"]),
         Route("/api/songs/{song_id}", _patch_song, methods=["PATCH"]),
         Route("/api/songs/{song_id}", _delete_song, methods=["DELETE"]),
+        Route("/api/dialog/open-audio", _open_audio, methods=["POST"]),
+        Route("/api/export", _export, methods=["POST"]),
         Route("/api/import", _start_import, methods=["POST"]),
         Route("/api/jobs/{job_id}/events", _job_events, methods=["GET"]),
         Route("/api/jobs/{job_id}/cancel", _cancel_job, methods=["POST"]),
@@ -529,6 +700,7 @@ def create_app(token: str, port: int, job_manager: jobs.JobManager | None = None
         middleware=[Middleware(_SecurityMiddleware, token=token, port=port)],
     )
     app.state.jobs = job_manager if job_manager is not None else jobs.JobManager()
+    app.state.dialogs = dialogs
     return app
 
 
@@ -544,15 +716,22 @@ class ServerHandle:
     _jobs: jobs.JobManager | None = field(default=None, repr=False, compare=False)
 
     def stop(self) -> None:
-        """Kill a running import, stop the server, wait for its thread, and close the socket."""
-        if self._jobs is not None:
-            self._jobs.shutdown()
-        self._server.should_exit = True
-        self._thread.join(_STOP_TIMEOUT_SEC)
-        self._sock.close()
+        """Kill a running import, stop the server, wait for its thread, and close the socket.
+
+        The server is stopped even if killing the import fails; that error is re-raised.
+        """
+        try:
+            if self._jobs is not None:
+                self._jobs.shutdown()
+        finally:
+            self._server.should_exit = True
+            self._thread.join(_STOP_TIMEOUT_SEC)
+            self._sock.close()
 
 
-def start_server(job_manager: jobs.JobManager | None = None) -> ServerHandle:
+def start_server(
+    job_manager: jobs.JobManager | None = None, dialogs: DialogProvider | None = None
+) -> ServerHandle:
     """Start the local server on 127.0.0.1 with a fresh random port and token.
 
     The socket is bound to port 0, so the operating system picks a free port. uvicorn runs
@@ -562,6 +741,7 @@ def start_server(job_manager: jobs.JobManager | None = None) -> ServerHandle:
     Args:
         job_manager: The import job manager. A default one is created if None; tests pass
             one whose worker is a fake.
+        dialogs: Native file dialogs for the desktop window. None when there is no window.
 
     Raises:
         RuntimeError: If the server does not become ready within the timeout.
@@ -573,7 +753,7 @@ def start_server(job_manager: jobs.JobManager | None = None) -> ServerHandle:
         port = int(sock.getsockname()[1])
         token = secrets.token_urlsafe(32)
         config = uvicorn.Config(
-            create_app(token, port, manager),
+            create_app(token, port, manager, dialogs),
             log_config=None,
             access_log=False,
             lifespan="off",

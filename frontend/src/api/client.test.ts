@@ -1,0 +1,150 @@
+import { describe, expect, it, vi } from "vitest";
+import { ApiError, TOKEN_HEADER, createApiClient, tokenFromUrl } from "./client";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function mockFetch(response: Response) {
+  return vi.fn<typeof fetch>().mockResolvedValue(response);
+}
+
+describe("tokenFromUrl", () => {
+  it("reads the t query parameter", () => {
+    expect(tokenFromUrl("http://127.0.0.1:52341/?t=abc_DEF-123")).toBe("abc_DEF-123");
+  });
+
+  it("returns null when the token is missing or empty", () => {
+    expect(tokenFromUrl("http://127.0.0.1:52341/")).toBeNull();
+    expect(tokenFromUrl("http://127.0.0.1:52341/?t=")).toBeNull();
+  });
+});
+
+describe("createApiClient", () => {
+  it("sends the token in the X-TabStudio-Token header", async () => {
+    const fetchFn = mockFetch(jsonResponse({ ok: true, version: "1.0.0" }));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await expect(client.getHealth()).resolves.toEqual({ ok: true, version: "1.0.0" });
+
+    const [url, init] = fetchFn.mock.calls[0] ?? [];
+    expect(url).toBe("/api/health");
+    expect(init?.method).toBe("GET");
+    expect(new Headers(init?.headers).get(TOKEN_HEADER)).toBe("tok");
+  });
+
+  it("sends no token header when the page had no token", async () => {
+    const fetchFn = mockFetch(jsonResponse({ ok: true, version: "1.0.0" }));
+    const client = createApiClient({ token: null, fetchFn });
+
+    await client.getHealth();
+
+    const [, init] = fetchFn.mock.calls[0] ?? [];
+    expect(new Headers(init?.headers).has(TOKEN_HEADER)).toBe(false);
+  });
+
+  it("encodes the search query and sends JSON bodies", async () => {
+    const fetchFn = mockFetch(jsonResponse({ latency_offset_ms: 0, default_tuning: "standard" }));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await client.putSettings({ latency_offset_ms: 12, default_tuning: "eb" });
+    const [putUrl, putInit] = fetchFn.mock.calls[0] ?? [];
+    expect(putUrl).toBe("/api/settings");
+    expect(putInit?.body).toBe('{"latency_offset_ms":12,"default_tuning":"eb"}');
+
+    fetchFn.mockResolvedValueOnce(jsonResponse([]));
+    await client.listSongs("a&b c");
+    expect(fetchFn.mock.calls[1]?.[0]).toBe("/api/songs?q=a%26b%20c");
+  });
+
+  it("returns undefined for 204 responses", async () => {
+    const fetchFn = mockFetch(new Response(null, { status: 204 }));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await expect(client.deleteSong("song1")).resolves.toBeUndefined();
+    expect(fetchFn.mock.calls[0]?.[1]?.method).toBe("DELETE");
+  });
+
+  it("throws ApiError with the status and the server's error code", async () => {
+    const fetchFn = mockFetch(jsonResponse({ error: "forbidden", message: "bad token" }, 403));
+    const client = createApiClient({ token: "wrong", fetchFn });
+
+    const failure: unknown = await client.getHealth().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({ status: 403, code: "forbidden", message: "bad token" });
+  });
+
+  it("falls back to a generic error when the body is not JSON", async () => {
+    const fetchFn = mockFetch(new Response("<html>", { status: 500 }));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    const failure: unknown = await client.getHealth().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ status: 500, code: "http_error", message: "HTTP 500" });
+  });
+
+  it("builds tokenized media URLs that keep the folder structure", () => {
+    const client = createApiClient({ token: "tok+/=", fetchFn: mockFetch(jsonResponse({})) });
+
+    expect(client.mediaUrl("song1", "stems/guitar.flac")).toBe(
+      "/media/song1/stems/guitar.flac?t=tok%2B%2F%3D",
+    );
+  });
+
+  it("builds tokenized SSE URLs", () => {
+    const client = createApiClient({ token: "tok", fetchFn: mockFetch(jsonResponse({})) });
+
+    expect(client.jobEventsUrl("job1")).toBe("/api/jobs/job1/events?t=tok");
+  });
+
+  it("builds media URLs without a token parameter when there is no token", () => {
+    const client = createApiClient({ token: null, fetchFn: mockFetch(jsonResponse({})) });
+
+    expect(client.mediaUrl("song1", "song.alphatex")).toBe("/media/song1/song.alphatex");
+  });
+
+  it("rejects empty, dot and dot-dot path segments", () => {
+    const client = createApiClient({ token: "tok", fetchFn: mockFetch(jsonResponse({})) });
+
+    expect(() => client.mediaUrl("s", "../x")).toThrow(/Invalid path segment/);
+    expect(() => client.mediaUrl("s", "a//b")).toThrow(/Invalid path segment/);
+    expect(() => client.mediaUrl("..", "f")).toThrow(/Invalid path segment/);
+    expect(() => client.getSong("")).toThrow(/Invalid path segment/);
+    expect(() => client.jobEventsUrl(".")).toThrow(/Invalid path segment/);
+  });
+
+  it("encodes a slash in a song id so it stays one segment", () => {
+    const client = createApiClient({ token: null, fetchFn: mockFetch(jsonResponse({})) });
+
+    expect(client.mediaUrl("a/b", "f")).toBe("/media/a%2Fb/f");
+  });
+
+  it("encodes ids containing ?, # and spaces in every URL builder", async () => {
+    const fetchFn = mockFetch(jsonResponse({}));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await client.getSong("a?b #c");
+    expect(fetchFn.mock.calls[0]?.[0]).toBe("/api/songs/a%3Fb%20%23c");
+    expect(client.mediaUrl("a b#?", "f.flac")).toBe("/media/a%20b%23%3F/f.flac?t=tok");
+    expect(client.jobEventsUrl("j?#")).toBe("/api/jobs/j%3F%23/events?t=tok");
+  });
+
+  it("puts the token in the only query string of a tokenized URL", () => {
+    const client = createApiClient({ token: "tok", fetchFn: mockFetch(jsonResponse({})) });
+
+    const url = client.mediaUrl("a?b", "c.flac");
+    expect(url).toBe("/media/a%3Fb/c.flac?t=tok");
+    expect(url.split("?")).toHaveLength(2);
+  });
+
+  it("prefixes every request and URL with baseUrl", async () => {
+    const fetchFn = mockFetch(jsonResponse([]));
+    const client = createApiClient({ token: "tok", baseUrl: "http://127.0.0.1:9", fetchFn });
+
+    await client.listSongs();
+    expect(fetchFn.mock.calls[0]?.[0]).toBe("http://127.0.0.1:9/api/songs?q=");
+    expect(client.mediaUrl("s", "song.json")).toBe("http://127.0.0.1:9/media/s/song.json?t=tok");
+  });
+});

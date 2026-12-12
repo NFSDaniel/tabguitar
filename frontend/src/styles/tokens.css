@@ -1,0 +1,18 @@
+/* Design tokens, plan §4.8. Do not add colours here without changing the plan.
+   Text on --bordo-700 is allowed only as large or non-text content; small text never uses it. */
+:root {
+  --bordo-50: #FAEEF1;
+  --bordo-100: #F3D9E0;
+  /* Non-text accent only (sliders, the TAB cursor). Contrast on --bg is at least 3:1, the
+     non-text threshold. Step 29: the cursor must sit on --bg, never on a surface. */
+  --bordo-500: #A63A58;
+  --bordo-600: #8C2C48;
+  --bordo-700: #74223A;
+  --bordo-800: #5C1B2E;
+  --bordo-900: #431322;
+  --bg: #141113;
+  --surface-1: #1E1A1C;
+  --surface-2: #292426;
+  --text-1: #EDE6E8;
+  --text-2: #A79DA1;
+}

@@ -1,0 +1,222 @@
+/* Global styles. Colours come only from tokens.css. The font is bundled (no CDN). */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text-1);
+  font-family: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--bordo-100);
+  outline-offset: 2px;
+}
+
+button {
+  font: inherit;
+  color: var(--text-1);
+  background: var(--surface-2);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--bordo-900);
+}
+
+button:active:not(:disabled) {
+  background: var(--bordo-800);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button[aria-pressed="true"] {
+  background: var(--bordo-700);
+  color: #FFFFFF;
+}
+
+button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--bordo-600);
+}
+
+input[type="range"] {
+  accent-color: var(--bordo-500);
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Top bar: transport controls in one compact row. */
+.top-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--bordo-900);
+}
+
+.transport-primary {
+  background: var(--bordo-700);
+  color: #FFFFFF;
+  min-width: 96px;
+}
+
+.transport-primary:hover:not(:disabled) {
+  background: var(--bordo-600);
+}
+
+.seek {
+  flex: 1;
+  min-width: 120px;
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.speed-group {
+  display: flex;
+  gap: 4px;
+}
+
+.speed-group button {
+  min-width: 52px;
+}
+
+/* Main area: the tab in the centre, the mixer on the right. */
+.main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 88px;
+}
+
+.tab-area {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tab-placeholder {
+  color: var(--text-2);
+  margin: 0;
+}
+
+.mixer {
+  width: 260px;
+  flex-shrink: 0;
+  background: var(--surface-1);
+  border-left: 1px solid var(--bordo-900);
+  padding: 12px;
+  overflow: auto;
+}
+
+.mixer.is-collapsed {
+  width: auto;
+}
+
+.mixer-chevron {
+  transition: transform 120ms ease;
+}
+
+.mixer.is-collapsed .mixer-chevron {
+  transform: rotate(180deg);
+}
+
+.mixer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mixer-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mixer-track {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--surface-2);
+}
+
+.mixer-track-name {
+  grid-column: 1 / -1;
+  font-size: 14px;
+  color: var(--text-1);
+}
+
+.mixer-track input[type="range"] {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.mixer-track button {
+  min-width: 36px;
+  padding: 4px 8px;
+}
+
+/* Floating pill at the bottom of the window. */
+.bottom-nav {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  background: var(--surface-1);
+  border: 1px solid var(--bordo-900);
+  border-radius: 999px;
+  box-shadow: 0 8px 24px var(--bordo-900);
+}
+
+.bottom-nav button {
+  border-radius: 999px;
+  padding: 8px 16px;
+  background: transparent;
+}
+
+.bottom-nav button:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.bottom-nav button[aria-current="page"] {
+  background: var(--bordo-700);
+  color: #FFFFFF;
+}

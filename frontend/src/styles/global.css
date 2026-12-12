@@ -266,3 +266,48 @@ input[type="range"] {
 .tab-view__banner p {
   margin: 0;
 }
+
+/* Player: loading and error messages under the top bar. */
+.player-status,
+.player-alert {
+  margin: 0;
+  padding: 8px 16px;
+  font-size: 14px;
+}
+
+.player-status {
+  color: var(--text-2);
+}
+
+.player-alert {
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--bordo-500);
+  color: var(--text-1);
+}
+
+/* Score view: the TAB fills the centre; the cursor is drawn over it on the background colour. */
+.tab-area.is-score {
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+}
+
+.tab-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+}
+
+.tab-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  width: 2px;
+  height: 0;
+  margin-left: -1px;
+  background: var(--bordo-500);
+  pointer-events: none;
+  will-change: transform;
+}

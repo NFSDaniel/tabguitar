@@ -1,10 +1,72 @@
+import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/t";
+import type { Playback } from "../player/usePlayer";
+import { startCursorLoop } from "../sync/cursorLoop";
+import { tickToTime } from "../sync/sync";
+import { type TabLayout, TabView } from "./TabView";
 
-/** Centre of the window: the TAB, full width. Placeholder until the alphaTab view (Step 27). */
-export function TabArea() {
+export interface TabAreaProps {
+  /** The open song, or null for the placeholder. */
+  songId: string | null;
+  /** Song clock and beat map; null until the audio is ready. */
+  playback: Playback | null;
+  /** Seek to a position in seconds (a click on a beat of the TAB). */
+  onSeek: (seconds: number) => void;
+}
+
+/** A layout tagged with the song it belongs to, so a layout of an earlier song is never used. */
+type SongLayout = TabLayout & { readonly songId: string };
+
+/** Centre of the window: the TAB of the open song, with the playback cursor. */
+export function TabArea({ songId, playback, onSeek }: TabAreaProps) {
+  const [layout, setLayout] = useState<SongLayout | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const cursorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    const cursor = cursorRef.current;
+    if (stage === null || cursor === null || playback === null || layout === null || layout.songId !== songId) {
+      return;
+    }
+    const scroller = stage.querySelector<HTMLElement>(".tab-view__host");
+    if (scroller === null) {
+      return;
+    }
+    return startCursorLoop({
+      clock: playback.clock,
+      beatMap: playback.beatMap,
+      bounds: layout.beatBounds,
+      rowsContainer: layout.rowsContainer,
+      cursor,
+      scroller,
+    });
+  }, [playback, layout, songId]);
+
+  if (songId === null) {
+    return (
+      <section className="tab-area" aria-label={t("tab.label")}>
+        <p className="tab-placeholder">{t("tab.placeholder")}</p>
+      </section>
+    );
+  }
+
   return (
-    <section className="tab-area" aria-label={t("tab.label")}>
-      <p className="tab-placeholder">{t("tab.placeholder")}</p>
+    <section className="tab-area is-score" aria-label={t("tab.label")}>
+      <div className="tab-stage" ref={stageRef}>
+        <TabView
+          songId={songId}
+          onLayout={(next) => {
+            setLayout({ ...next, songId });
+          }}
+          onBeatClick={(tick) => {
+            if (playback !== null) {
+              onSeek(tickToTime(playback.beatMap, tick));
+            }
+          }}
+        />
+        <div className="tab-cursor" ref={cursorRef} aria-hidden="true" />
+      </div>
     </section>
   );
 }

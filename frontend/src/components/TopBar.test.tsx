@@ -9,6 +9,7 @@ function renderTopBar(overrides: Partial<TopBarProps> = {}) {
     position: 65,
     duration: 180,
     speed: 1,
+    ready: true,
     onTogglePlay: vi.fn(),
     onSeek: vi.fn(),
     onSpeedChange: vi.fn(),
@@ -53,6 +54,13 @@ describe("TopBar", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Speed 0.5x" }));
     expect(props.onSpeedChange).toHaveBeenCalledWith(0.5);
+  });
+
+  it("disables play and seek until a song is loaded, but keeps the speed buttons", () => {
+    renderTopBar({ ready: false });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: en["transport.play"] }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("slider", { name: en["transport.seek"] }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Speed 1x" }).disabled).toBe(false);
   });
 
   it("renders the loop button disabled", () => {

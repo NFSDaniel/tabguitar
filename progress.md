@@ -4,42 +4,44 @@
 
 ## Stare curentă
 
-- **Pasul curent:** 28. Motorul audio (Faza 2). Pasul 27 (`TabView`, 95 teste Vitest) trecut cu verificare Sonnet incl. browser real. Orchestrarea rulează în sesiunea părinte, cu sub-agenți Haiku/Sonnet.
-- **Ultimul pas comis:** 26 (vezi `git log`); Pasul 27 comis separat.
-- **Pasul 15, ce funcționează:** `backend/tabstudio/fretboard.py`: `candidates(midi, tuning, max_fret=22) -> list[(string, fret)]` (sortat după fret, apoi coardă), `FretCost` (frozen: height_weight 1.0, span_weight 1.0, open_bonus 0.5, hand_move_weight 1.0, max_states 50, max_span 4, **power_chord_bonus 20.0**, câmp adăugat față de plan) și `assign_positions(qmeasures, tuning, cost=FretCost()) -> list[Measure]`. Viterbi exact cu starea = poziția efectivă a mâinii (cel mai mic fret nenul; o voiță toată în gol moștenește poziția anterioară; pauzele păstrează poziția). Stări per eveniment: beam search (lățime 200) -> primele 50 după cost static, plus forme power chord (rădăcina pe coarda 6/5/4, frete calculate din înălțime, deci 0-2-2 în standard/eb dar D5 în dropd = 0-0-0). Cădere grațioasă: note fără candidat sunt eliminate, apoi cea mai slabă (confidență mică, la egalitate midi mai mare) până apare o voiță validă; eveniment gol -> pauză (`chord_name=None`); nu ridică niciodată excepții. Fuzz 600 cazuri, validate() trece, 0,02 s/208 evenimente.
-- **Pasul 14, ce funcționează:** `backend/tabstudio/quantize.py`: `quantize(groups, grid) -> list[QMeasure]` (pur). Tipuri definite de noi (nu erau în plan): `QNote(midi, t_onset, confidence)`, `QEvent(pos16, dur16, chord_name, notes)`, `QMeasure(index, start_beat, events)` (tupluri, frozen). Timp -> pătrime fracționară prin interpolare între bătăi (extrapolare cu primul/ultimul interval), `pos16 = floor(q*4+0.5)`; grupuri în afara măsurilor sau fără note sunt ignorate; același pos16 se unește (aceeași notă: confidența mai mare; max 6 cele mai puternice, la egalitate midi mai mic; chord_name de la grupul cel mai puternic doar dacă mulțimea de note coincide); durata până la următorul onset/bară, împărțită lacom (cea mai mare valoare permisă, restul pauze); goluri și măsuri goale = pauze lacome. Număr de măsuri = `len(beats)//beats_per_bar`. Ieșirea trece `song_model.validate` (verificat cu 400 de grupuri aleatorii, 4/4 și 3/4, rampă 100→130).
-- **Pasul 13, ce funcționează:** `backend/tabstudio/beats.py`: `detect_beats(song_dir, *, source="mix"|"drums") -> RawBeats(beats, downbeats)` (beat_this `Audio2Beats` pe CPU, `dbn=False`, mono din `audio/mix.flac` sau `stems/drums.flac`, scrie atomic `analysis/beats.json` cu `format_version` 1), `load_beats_raw`, `STAGE_VERSION = 1`, și funcția pură `build_beat_grid(raw, duration) -> BeatGrid(beats_per_bar, beats: tuple[Beat], tempo_bpm_median)`. Reguli: bătăi sortate/deduplicate; downbeat-urile se mapează la cea mai apropiată bătaie (ignorate dacă > 0,4 × intervalul local mediu); `beats_per_bar` = spațierea cea mai frecventă dintre {3,4}, implicit 4 la lipsă/egalitate/spațiere în afara {3,4}/sub 50%; ancora = primul downbeat, se extrapolează înapoi `(-ancoră) % bpb` bătăi (pickup de 1 bătaie în 4/4 → 3) și înainte până la măsură completă; `downbeat` e pozițional. Fixture rampă 100→130 BPM: F-measure 1.0 (brut și după grilă), tempo median 115,4.
-- **Pasul 11, ce funcționează:** `backend/tabstudio/transcription.py`: `transcribe_raw(song_dir, *, guitar_source) -> list[RawNote]` (`RawNote(start, end, midi, amplitude)`), `load_notes_raw(song_dir)`. Citește `stems/guitar.flac` (+ `analysis/other.flac` pentru `guitar+other`, sumă cu zero-padding, scalată dacă vârful > 1.0, ValueError la sample-rate diferit), mono, WAV temporar `transcribe_tmp.wav` în folderul melodiei (șters mereu, `finally`), `basic_pitch.inference.predict` pe ONNX (onset 0.3, frame 0.2, `minimum_note_length` 50 ms, melodia_trick), import lent al `basic_pitch` în funcție (fără tensorflow). Scrie atomic `analysis/notes_raw.json` (`format_version` 1, parametrii, note sortate (start, midi, end)). 14 teste în `backend/tests/test_transcription.py` (13 rapide cu `predict` fals + 1 slow cu modelul real).
-- **Profilare Basic Pitch (Pasul 11, calculatorul de dezvoltare, CPU):** import `basic_pitch.inference` 3,1 s; `predict()` pe 10 s: 2,2 s prima rulare, 0,15 s a doua; pe 60 s: 0,72 s prima (după încălzire), 0,70 s a doua. Aprox. 0,012 s/s de audio la regim → melodie de 4 minute ≈ 3 s (+ ~3 s import și ~2 s încălzire), neglijabil față de bugetul de 3–20 min (Demucs domină). Pe Sandbox (ADR-0002) a fost 9,5–22 s/10 s (CPU mai lent, fără cache-uri); chiar la 2 s/s de audio ar însemna ~8 min pe 4 minute, deci de remăsurat pe PC-ul prietenului la Pasul 39. Nicio accelerare necesară acum.
-- **Pasul 10, ce funcționează:** `backend/tabstudio/separation.py`: `separate(mix_path, song_dir, *, progress=None, threads=None, shifts=1, overlap=0.25) -> dict[str, Path]` (chei guitar, vocals, bass, drums, rest, other). Apelează direct `demucs.apply.apply_model` (CPU, `num_workers=0`, segmente de 7,8 s) sub `torch.inference_mode()`; `set_num_threads(threads or max(1, nuclee−1))` cu nuclee ≈ `os.cpu_count()//2` (fără psutil). Scrie `stems/{guitar,vocals,bass,drums,rest}.flac` (rest = piano + other) și `analysis/other.flac` prin `write_flac` (PCM_24, atomic); dacă vârful pe toate pistele > 1.0, toate se scalează cu același factor, logat (`_normalize_peaks`). Progres: `_progress_adapter` înlocuiește temporar `demucs.apply.tqdm` (verificat pe `apply_model` real cu shifts 0–3: monoton, ajunge la 1.0). 11 teste rapide (cu model fals) + 1 slow (Demucs real pe mix sintetic, ~6,5 s) în `backend/tests/test_separation.py`.
-- **Pasul 9, ce funcționează:** `backend/tabstudio/stages.py`: `stage_key(stage, version, params, upstream) -> str` (sha256 al JSON-ului canonic `{stage, STAGE_VERSION, params, upstream_keys}`, chei sortate, ordinea din amonte contează) și `StageStore(song_dir)` cu `is_done(stage, key)` (marcaj valid + cheie egală + toate ieșirile există; marcaj corupt → False), `mark_done(stage, key, outputs)` (ieșiri relative la song_dir, `ValueError` dacă lipsesc/ies din folder; marcajul `stages/<stage>.done.json` scris ultimul, atomic), `invalidate(stage)`, `atomic_write_bytes`, `atomic_write_json` (`.tmp` + fsync + `os.replace`, curățare la eroare). 35 de teste în `backend/tests/test_stages.py`.
-- **Pasul 8, ce funcționează:** `backend/tabstudio/audio_io.py`: `decode_to_canonical(src, dst_flac, max_duration_sec=600) -> AudioInfo` (mono→stereo, >2 canale: media canalelor pare → L, impare → R; soxr HQ la 44,1 kHz; clip; FLAC PCM_24 atomic prin `.tmp` + `os.replace`; limita de durată verificată din antet și după decodare), `read_audio(path) -> (float32 (n,2), sr)` (sr nativ, fără resample), `write_flac(path, data, sr)` (atomic), `file_song_id(path)` (primele 16 hex din sha256 al conținutului). Erori: `AudioError` ← `UnsupportedFormatError`, `TooLongError`, `DecodeError`; sursă lipsă → `FileNotFoundError`. `AudioInfo(duration_sec, sample_rate, channels, source_sample_rate, source_channels)` (tipul nu era definit în plan). 16 teste în `backend/tests/test_audio_io.py`.
-- **Pasul 7, ce funcționează:** `backend/tabstudio/song_model.py` (dataclass-uri frozen `Tuning, Audio, SongMeta, Beat, BeatMap, Note, Event, Measure, Song`; `TUNINGS`, `ALLOWED_DUR16`, `FORMAT_VERSION`; `to_dict`, `from_dict`, `save_song` atomic, `load_song` care respinge `format_version > 1` cu `UnsupportedFormatVersionError`; `validate(song) -> list[str]` pentru invarianții 1-7). Secvențele sunt tupluri; `Audio.stems` e tuplu de perechi (nume, cale) în memorie, dict în JSON. 37 de teste în `backend/tests/test_song_model.py`, cu cel puțin un test negativ per invariantă (`test_invN_*`).
-- **Spike B (Pasul 5), rezultate automate:** `spikes/sync/` (Vite + TS vanilla, alphaTab 1.9.0, signalsmith-stretch 1.3.2, @soundtouchjs/core 2.1.1). Un singur worklet: piste → câștiguri → Σ → UN stretcher. **Ales: Signalsmith Stretch** ([ADR-0003](docs/adr/0003-time-stretcher.md)). Bench offline pe tot fixture-ul (337 clicks): eroare de poziție 0.03 ms medie / 0.33 ms std la 0.5x, derivă −0.01 ms/min; SoundTouch ±14 ms std (nu poate ține cursorul pe bătaie). Formula `srcPosAudible` și sursa tick-ului (`beat.absolutePlaybackStart`) în [ADR-0004](docs/adr/0004-cursor-sync.md); serverul local confirmat tehnic (COOP/COEP, `crossOriginIsolated`) în [ADR-0005](docs/adr/0005-local-http-server.md). CPU ≈ 6,7% dintr-un nucleu (0.5x, 2 piste); heap JS firul principal ≈ 87 MB, piste în worklet ≈ 127 MB (memoria procesului WebView nu s-a putut măsura din pagină). vitest: 18 teste.
-- **Nerezolvat din Faza 0:** (confirmarea auditivă a Pasului 5 s-a făcut, în rezumat: „se aude bine, merg 0.5/0.75/1x, merge TAB-ul și linia”; valoarea de calibrare și preferința Signalsmith/SoundTouch nu au fost notate) calitatea Signalsmith pe chitară reală distorsionată (fixture-ul e Karplus-Strong sintetic) se reevaluează la Pasul 22 (criteriu adăugat în plan); WebView2/pywebview netestat (de verificat la Pasul 25, plan §5).
-- **Comenzi spike B** (din `spikes/sync/`): `npm run dev` (http://127.0.0.1:5174/, bench la `/bench.html`), `npm test`, `npm run typecheck`, `npm run build`. `npm run dev` copiază fontul Bravura în `public/font/` (ignorat de git).
-- **Spike A (Pasul 4):** PyInstaller `--onedir`, [ADR-0002](docs/adr/0002-packaging.md). `dist` 1,3 GB, pornire la rece ~10 s, vârf memorie ≈ 1,26 GB. Necesar: `vcruntime140_threads.dll`; nu exclude `torch.testing`.
-- **Sintetic (Pasul 3):** `python -m uv run --project backend python scripts/make_sync_fixture.py` regenerează fixture-ul (`*.flac` ignorate de git).
-- **Comenzi utile** (uv nu e în PATH; folosește `python -m uv`):
-  - `python -m uv sync --project backend --locked`
-  - `python -m uv run --project backend python scripts/check_env.py`
-  - `python -m uv run --project backend python scripts/fetch_models.py`
-  - `python -m uv run --project backend pytest -q` (cu slow) / `-m "not slow"`
-  - `python -m uv run --project backend ruff check .` și `ruff format --check .`
-- **Modele (în `models/`, ignorate de git; sha256 fixate în `scripts/fetch_models.py`):** demucs htdemucs_6s (MIT), beat_this final0.ckpt (MIT), basic_pitch nmp.onnx (Apache-2.0).
-- **Dependențe Python:** neschimbate (ADR-0001). **Dependențe npm (spike):** vezi `spikes/sync/package.json` (versiuni exacte).
-- **Probleme cunoscute / datorii:**
-  - (din Pașii 1-4) avertismente inofensive la Basic Pitch/resampy; torch ≥ 2.6 `weights_only` rezolvat cu `safe_globals`; pytest din rădăcină arată `PytestUnknownMarkWarning`; `fetch_models.py` poate lăsa `*.tmp`; stem-ul `guitar` din fixture sintetic e aproape mut în Demucs; `torch_cpu.dll` dublat în dist (~295 MB); Basic Pitch lent în Sandbox (9-22 s / 10 s audio; pe dev 0,15-2,2 s, vezi Pasul 11); Basic Pitch emite „fantome” de octavă (+12/+24, amplitudine 0,2–0,3) pe tonuri bogate în armonice: cleanup.py (Pasul 12) trebuie să le elimine; `mir_eval` e doar dependență tranzitivă (adusă de basic-pitch), folosită de testul slow; PyInstaller nefixat; licența greutăților Basic Pitch și datele de antrenare beat_this de revăzut la `THIRD_PARTY_NOTICES.md`.
-  - (Spike B) Signalsmith se încarcă prin extragerea textului din `node_modules` și `new Function` în worklet: la aplicația reală se copiază fișierul MIT în repo și CSP trebuie să permită `unsafe-eval`/`wasm-unsafe-eval`. La reluarea după pauză ceasul face un pas înapoi minuscul (~20 ms). Fixture-ul se termină pe ultimul downbeat, deci ultima jumătate de bătaie e „prinsă” la capăt (pipeline-ul real extrapolează).
-- **Condiție pentru Pasul 12 (decisă de orchestrator):** F1 brut pe fixture-ul curat e 0,788 (recall 1,0, precizie 0,65: fantome de octavă +12/+24 cu amplitudine 0,21–0,30). Pasul 12 trebuie să includă un test `slow` end-to-end `transcribe_raw` -> `clean_notes` pe același fixture cu F1 (mir_eval, onset ±50 ms, înălțime exactă) ≥ 0.9 după curățare, plus test pe eliminarea acestor fantome.
-- **Decizii deschise (le decide utilizatorul):** niciuna reală. Note de la Pasul 6: (1) ADR-0002 trimite decizia „PyInstaller în `pyproject`” și deduplicarea `torch_cpu.dll` la „Pasul 38”, dar build-ul e la Pasul 37; în `plan.md` sunt la Pasul 37 (installer-ul rămâne la 38). (2) ADR-0003 și ADR-0004 au încă statusul „pending the user's listening confirmation”, deși confirmarea s-a făcut; de rescris la prima ocazie. (3) Sintaxa alphaTex pentru durate cu punct (`dur16` 3, 6, 12) nu e acoperită de fixture; se verifică la Pasul 17 (plan §4.7).
-- **Pregătiri ale utilizatorului:**
-  - [x] Pasul 1: acord pentru instalarea `uv`.
-  - [x] Pasul 4: Windows Sandbox activat.
-  - [ ] Pasul 22 (nu înainte): 1–2 melodii mp3 rock cu chitară clară + TAB-ul lor cunoscut. **Obligatoriu audio real de chitară**: fixture-ul sintetic nu validează separarea (plan §5, Pasul 22).
-  - [ ] Pasul 22: să asculți o secvență de chitară reală la 0.5x și 0.75x, ca să confirmi calitatea Signalsmith.
-  - [ ] Pasul 25 (la nevoie): confirmarea în WebView2 că redarea merge (o vei vedea direct în aplicație).
-  - [ ] Pașii 38-39: acces la un al doilea PC Windows curat (al prietenului).
+- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Faza **A. Player** (pașii 28–31): PASS, comisă. Următoarea: **C (fluxuri)**, în mod autonom (vezi `CLAUDE.md`); B cere utilizatorul.
+- **Ultimul commit:** `c867795` (Pasul 27). Nimic împins pe GitHub.
+
+### Auditul din 2026-12-12 (cerut de utilizator)
+- `git log`: pașii 1–27 comiși (nu doar 1–13, cum credea utilizatorul). Necomis la audit: Pasul 28 (`frontend/src/audio/**`, `frontend/bench.html`, `frontend/engine-dev.html`, `eslint.config.mjs` ignoră `src/audio/vendor`).
+- Backend: `pytest -m "not slow"` 786 passed (15 slow deselectate; ultima rulare completă cu slow: 801 la Pasul 25), `ruff check` + `ruff format --check` curate.
+- Frontend: typecheck, lint, build OK; vitest 168/169: testul „offline” prindea URL-ul fals `mem://drums.wav` din banc → înlocuit cu `memory:drums.wav`; acum 169/169.
+- Pasul 28, restanțe închise la audit: `THIRD_PARTY_NOTICES.md` creat (Signalsmith MIT; restul listei la Pasul 40). Bancul offline rulat în browserul built-in: eroare medie 0,33 ms (0.5x) / 0,62 ms (0.75x), std ~0,48 ms, bypass la 1x identic la eșantion (431 784 eșantioane, diferență 0) → criteriul „< 1 ms” trecut.
+- Restanțe care cer utilizatorul (nu blochează Faza A): Pasul 22 (b)/(c), confirmarea vizuală a Pasului 26, checklist-ul WebView2 al Pasului 25 (se bifează la Pasul 32).
+
+### Harta modulelor (pentru sub-agenți: citește doar ce îți trebuie)
+- **Backend** (`backend/tabstudio/`): `paths`, `models` (offline), `song_model` (dataclass-uri frozen, `validate()` invarianți §4.4), `audio_io` (decode canonic FLAC 44,1 kHz), `stages` (`stage_key`, `StageStore`, scrieri atomice), `separation` (Demucs → `stems/*.flac`), `transcription` (Basic Pitch ONNX → `analysis/notes_raw.json`), `cleanup`, `beats` (beat_this → `BeatGrid`), `quantize` (`QMeasure`), `fretboard` (Viterbi, `FretCost`), `ascii_tab`, `alphatex` (subset verificat cu alphaTab 1.9.0), `click` (`stems/click.flac`), `pipeline` (`run_pipeline`, `PipelineError`; câmpul `log` din `error` poate fi `null`), `library` (SQLite, RLock + `BEGIN IMMEDIATE`), `cli` (`process/list/show/delete/rebuild-index`, JSON doar pe stdout), `server` (Starlette: token `X-TabStudio-Token`/`?t=`, Host check, COOP/COEP/CORP, `/media` sigur), `jobs` (un import odată, SSE, cancel = kill arbore), `settings`, `app` (pywebview, instanță unică, dialoguri native, `POST /api/export`).
+- **API** (§4.6 + abateri documentate): `/api/health`, `/api/songs` (GET/PATCH/DELETE), `/api/import` (→ `{job_id}`; 409 busy), `/api/jobs/{id}/events` (SSE), `/api/jobs/{id}/cancel`, `/api/settings` (GET/PUT), `/api/dialog/open-audio`, `/api/export?name=`, `/media/<id>/<relpath>` (.flac/.json/.alphatex, Range suportat).
+- **Frontend** (`frontend/src/`): `api/client.ts` (token din URL, `mediaUrl`), `i18n/en.ts` + `t()`, `styles/tokens.css` (§4.8), `components/` (`TopBar`, `TabArea`, `TabView`, `MixerPanel`, `BottomNav`), `tab/` (alphaTab lazy, `buildBeatBounds`, invariant beat-uri = evenimente), `audio/` (Pasul 28, mai jos), `sync/` (`timeToTick`, `tickToTime`, `tickToCursor`, `beatMapFromSong`, `autoScroll`, `startCursorLoop`), `mixer/mixerReducer.ts`, `player/usePlayer.ts` (un `AudioEngine` per melodie, beat map, mixer, viteză, latența din `/api/settings`), `lib/time.ts`, `lib/transportKeys.ts`. Melodia deschisă vine din `?song=<id>` până la fereastra „Melodiile mele” (Faza C).
+- **Motorul audio** (`frontend/src/audio/`): `engine.ts` `AudioEngine` (`load/play/pause/seek/setSpeed/setTrack/setLatencyOffset/songTime/onClock/onEnded/dispose`, erori `AudioEngineError.code`), `engine.worklet.ts` (Σ piste × câștig → Signalsmith; bypass exact la 1x; raport la 7 blocuri), `clock.ts` (`SIGNALSMITH_LAG_FRAMES = 2680`, `audibleSrcPos`, `songTimeFrom`, `ClockEstimator` care ignoră rapoartele mai vechi de ultimul `play`, `ContextTimeSmoother` max 50 ms), `gains.ts` (Mute/Solo, click pornește pe Mute), `messages.ts`, `defaultEngine.ts` (AudioContext 44,1 kHz, `stemSources`), `vendor/signalsmith-stretch/` (fișier MIT copiat, WASM base64, fără `new Function`), `bench/` (doar dev: `bench.html` → `await __bench.regression()`, `engine-dev.html?t=&song=`).
+
+### Comenzi
+- Backend (uv nu e în PATH): `python -m uv run --project backend pytest -q` (cu slow) / `-m "not slow"`; `python -m uv run --project backend ruff check .` și `ruff format --check .`; `python -m uv sync --project backend --locked`; `scripts/fetch_models.py`, `scripts/check_env.py`, `scripts/evaluate.py`.
+- Frontend (din `frontend/`): `npm run dev` (127.0.0.1:5173, proxy spre `VITE_BACKEND`), `npm test`, `npm run lint`, `npm run typecheck`, `npm run build`. Configurația de preview pentru agenți: `.claude/launch.json` (`frontend-dev`).
+- Aplicația: `python -m uv run --project backend python -m tabstudio.app`; CLI: `python -m uv run --project backend python -m tabstudio process <fișier> --print`.
+
+### Dependențe
+- Python: ADR-0001 + `starlette==1.10.0`, `uvicorn==0.56.0`, `httpx==0.29.0` (dev), `pywebview==6.2.1` (tabelul din ADR-0001 de actualizat la Pasul 40). Modele în `models/` (ignorate de git): htdemucs_6s, beat_this final0.ckpt, basic_pitch nmp.onnx.
+- npm (exacte, `frontend/package.json`): React 19.3.1, alphaTab 1.9.0, Vite 8.4.2, TypeScript 6.0.3 (nu 7: typescript-eslint 8.75 cere < 6.1), Vitest 5.1.2, ESLint 10.17.0. Signalsmith Stretch 1.3.2 vendorizat (nu e dependență npm).
+
+### Probleme cunoscute / datorii
+- Basic Pitch emite fantome de octavă (curățate în `cleanup`); stem-ul `guitar` din fixture-ul sintetic e aproape mut în Demucs → separarea se validează doar cu audio real (Pasul 22c). Prag distorsionat F1 0,733 vs 0,7 (marjă mică).
+- Marker `slow` neînregistrat (avertisment pytest); `fetch_models.py` poate lăsa `*.tmp`; `torch_cpu.dll` dublat în dist (Pasul 37); PyInstaller nefixat (Pasul 37).
+- Server: Host acceptă și `localhost:<port>`; Range pe `/media` suportat; căi respinse = 404; răspunsurile 400 ale uvicorn nu au header-ele (de documentat la Pasul 40). `DELETE` și un import simultan pot concura; nepoții unui worker ieșit nu pot fi uciși (fără Job Object).
+- Playback state trăiește doar în `library.db`. `staveProfile` deprecat în alphaTab 1.9.0 (păstrat conform planului).
+- ADR-0003/0004 au încă statusul „pending listening confirmation” (confirmarea s-a făcut; de rescris la Pasul 40).
+
+### Pregătiri ale utilizatorului
+- [ ] Pasul 22 (b): acord pentru descărcarea unui subset GuitarSet (CC BY 4.0).
+- [ ] Pasul 22 (c): 1–2 melodii rock mp3 cu chitară clară + TAB-ul lor; ascultare Signalsmith la 0.5x/0.75x pe chitară reală.
+- [ ] Pasul 26: confirmarea vizuală a așezării.
+- [ ] Pasul 32: checklist-ul de sincronizare în WebView2 (include checklist-ul Pasului 25).
+- [ ] Pașii 38–39: un al doilea PC Windows curat. Înainte de push: nume/email real pentru commit-uri.
 
 ## ADR-uri
 
@@ -66,108 +68,26 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Commit: <hash scurt>
 -->
 
-### Pasul 1: Scheletul repo-ului, mediul Python, lockfile (2026-12-11) PASS, iterații: 0 reparări (2 corecturi în timpul execuției)
-- Creat: `.gitignore`, `LICENSE` (MIT), `README.md`, `backend/pyproject.toml`, `backend/uv.lock`, `backend/tabstudio/{__init__,__main__}.py`, `backend/tests/test_smoke.py`, `scripts/check_env.py`, `docs/adr/0001-dependency-pins.md`. În plus (nelistate): `ruff.toml` (config unică ruff pentru `backend/` și `scripts/`) și `.gitattributes` (LF).
-- Dependențe: vezi ADR-0001. Adăugate față de listă: `onnxruntime` (explicit), `setuptools<81` (resampy cere `pkg_resources`), override care elimină `tensorflow` cerut de basic-pitch.
-- uv: `irm … | iex` a fost blocat de sistemul de permisiuni; instalat prin `pip install --user uv` (0.13.14).
-- Poarta: G1 pytest 1 passed; G2 ruff check + format OK; G3 după ștergerea `.venv`: `uv sync --locked` + `check_env.py` ies cu 0 ((a) CPU, (b) fără TF, (c) MP3 OK, (d) importuri OK, inclusiv submodule), Basic Pitch ONNX a detectat corect un A3 sintetic, fără `tensorflow` în `sys.modules`; `uv pip check`: doar incompatibilitatea tensorflow așteptată (vezi probleme cunoscute).
-- Decizii: ADR-0001. Lecție: `check_env` importa doar pachetele de top și nu prindea `pkg_resources` lipsă; acum importă și submodulele folosite de pipeline.
-- Commit: 57e36bd.
+### Pașii 1–15 (2026-12-11/12), comprimat
+| Pas | Rezultat | Commit |
+|---|---|---|
+| 1 | schelet repo, uv lock, `check_env` (ADR-0001) | 83f6e74 |
+| 2 | `paths`, `models` offline, `fetch_models` (sha256) | f44e863 |
+| 3 | generator sintetic + fixture de sincronizare | 8614391 |
+| 4 | Spike A: PyInstaller onedir OK în Sandbox (ADR-0002) | ec67991 |
+| 5 | Spike B: Signalsmith + cursor propriu (ADR-0003..0005), confirmat auditiv | 4adbb4f |
+| 6 | retrospectiva Fazei 0, plan actualizat | 9a64e46 |
+| 7 | `song_model` (37 teste, 21 mutații prinse) | c801d11 |
+| 8 | `audio_io` (16 teste) | 33cc52e |
+| 9 | `stages` (35 teste) | 5046c22 |
+| 10 | `separation` Demucs (11 + 1 slow) | a702cb2 |
+| 11 | `transcription` Basic Pitch ONNX; F1 brut 0,788 (fantome de octavă) | 21609d9 |
+| 12 | `cleanup` (F1 ≥ 0,9 după curățare pe fixture) | dd24aee |
+| 13 | `beats` beat_this + `build_beat_grid` (F 1,0 pe rampă) | 792fe84 |
+| 14 | `quantize` (grilă de șaisprezecimi, pauze, tipuri Q*) | f991845 |
+| 15 | `fretboard` Viterbi + `power_chord_bonus` | 57e36bd |
 
-### Pasul 2: Căi, descărcarea modelelor, încărcare offline (2026-12-11) PASS, iterații: 0 reparări (1 corectură de orchestrator)
-- Creat: `backend/tabstudio/paths.py`, `backend/tabstudio/models.py`, `scripts/fetch_models.py`, `backend/tests/test_paths.py` (16 teste), `backend/tests/test_models_offline.py` (4 rapide + 1 slow). Modificat: `progress.md`. `models/` (ignorat de git) conține modelele și `manifest.json`.
-- Dependențe: nicio schimbare. Modele: vezi „Stare curentă”.
-- Poarta: pytest 22 passed (cu slow, de două ori, fără flakiness); ruff check + format OK; `fetch_models.py` a doua rulare: doar `[ok]`, mtime-uri neschimbate; test offline (connect blocat, TORCH_HOME gol rămas gol) trece; `models/` ignorat; manifest cu licențe, sha256 verificate cu `sha256sum`. Verificator Sonnet: PASS.
-- Decizii: Haiku a scris paths/models/teste; `fetch_models.py` scris de orchestrator. Corectură: `load_demucs` pica pe `weights_only` (torch 2.15), rezolvat cu `safe_globals([HTDemucs, Fraction])`. Fișierele yaml demucs și `nmp.onnx` se copiază din pachetele instalate, nu se descarcă.
-- Commit: 57e36bd.
-
-### Pasul 3: Generatorul de audio sintetic (2026-12-11) PASS, iterații: 0 reparări
-- Creat: `backend/tests/support/{__init__,synth}.py`, `backend/tests/test_synth.py` (13 teste), `scripts/make_sync_fixture.py`, fixture în `spikes/sync/public/fixture/` (`guitar.flac`, `drums.flac`, `beats.json`, `song.alphatex`). Modificat: `progress.md`.
-- Dependențe: nicio schimbare.
-- Poarta: pytest 35 passed (cu slow); ruff check + format OK; fixture determinist (hash-uri identice la a doua rulare), 44,1 kHz stereo PCM_24, 180,51 s, bătăi strict crescătoare 100→129,9 BPM, 86 măsuri alphaTex cu suma duratelor corectă, onset-uri aliniate cu grila. Verificator Sonnet: PASS.
-- Decizii: excitația Karplus-Strong e zgomot integrat de două ori și detrendat (zgomotul uniform simplu dădea vârf FFT pe armonice); documentat în docstring. Fixture-ul nu e ignorat de git (~11,6 MB).
-- Rămas: utilizatorul ascultă fixture-ul și confirmă (chitară + metronom).
-- Commit: 57e36bd.
-
-### Pasul 4: Spike A, împachetarea (2026-12-11) PASS (poarta spike: G3; G4/G7 relaxate), iterații: 0 repară, 3 builduri
-- Creat: `spikes/packaging/{spike_worker.py,spike.spec,sandbox.wsb,README.md}`, `docs/adr/0002-packaging.md`. În plus (nelistate): `spikes/packaging/{prepare_inputs.py,prepare_dist.py,run_in_sandbox.ps1,.gitignore}`. Ignorate de git: `dist/`, `build/`, `sandbox_out/`, `_out/`, `build.log`; `input_10s.wav` (2,6 MB) rămâne ca intrare.
-- Dependențe: PyInstaller doar prin `uv run --with` (nefixat).
-- Poarta: ruff OK; pornire: 34 passed (non-slow); Sandbox: exe exit 0 de două ori, `network_reachable: false`, 66 note, 31 bătăi / 17 downbeat-uri, `guitar.wav` scris (stem aproape mut, vezi probleme cunoscute).
-- Decizii: PyInstaller, nu Planul B (ADR-0002). Eșec Sandbox #1: `vcruntime140_threads.dll` lipsă, rezolvat în spec; build #1: `torch.testing` exclus din greșeală.
-- Commit: 57e36bd.
-
-### Pasul 5: Spike B, sincronizarea (2026-12-11) PASS, confirmat auditiv de utilizator (poarta spike: G3; G4/G7 relaxate)
-- Creat: `spikes/sync/{package.json,package-lock.json,tsconfig.json,vite.config.ts,index.html,bench.html,scripts/copy-assets.mjs}`, `spikes/sync/src/{sync.ts,sync.test.ts,gains.ts,engine.ts,engine.worklet.ts,score.ts,main.ts,bench.ts}`, `docs/adr/0003..0005`. Modificat: `.gitignore` (+`spikes/sync/public/font/`), `progress.md`.
-- Dependențe npm (exacte): @coderline/alphatab 1.9.0, signalsmith-stretch 1.3.2, @soundtouchjs/core 2.1.1, vite 8.4.2, vitest 5.1.2, typescript 7.0.2.
-- Poarta: vitest 18 passed; `tsc --noEmit` ok; `vite build` ok; bench offline (vezi „Stare curentă”); ceas în timp real: pantă 0.501/0.4996 s/s la 0.5x, fără pași înapoi, pauză îngheață ceasul; consolă fără erori; `crossOriginIsolated` true.
-- Decizii: Signalsmith (ADR-0003); cursor propriu + formula `srcPosAudible` (ADR-0004); server HTTP confirmat tehnic (ADR-0005).
-- Commit: 57e36bd.
-
-### Pasul 6: Retrospectiva Fazei 0 (2026-12-11) în așteptarea aprobării utilizatorului
-- Modificat: `plan.md` (§2, §4.7, §5 Pașii 11, 17, 22, 25, 27, 28, 29, 37, 38, §7), `progress.md`. Numărul (42) și ordinea pașilor neschimbate; contractele din §4 păstrate, §4.7 completat (formula `srcPosAudible`, sursa tick-ului, subsetul alphaTex, cerințe CSP/COOP/COEP).
-- Verificare de pornire înainte: pytest not slow 34 passed; ruff curat; `npm test --prefix spikes/sync` 18 passed.
-- Decizii: Signalsmith (ADR-0003), PyInstaller `--onedir` confirmat (ADR-0002), alphaTab 1.9.0 + cursor propriu (ADR-0004), server HTTP confirmat (ADR-0005), fără FFmpeg (ADR-0001). Riscuri Spike A/B închise; riscuri noi în §7.
-- Commit: 57e36bd.
-
-### Pasul 7: song_model.py (2026-12-11) PASS, iterații: 1 reparare
-- Creat: `backend/tabstudio/song_model.py`, `backend/tests/test_song_model.py` (37 teste). Modificat: `progress.md`. Dependențe: nicio schimbare.
-- Poarta: pytest 72 passed (cu slow); ruff check + format OK; verificator Sonnet: 21 de mutații (fiecare verificare dezactivată pe rând) toate prinse de teste; dus-întors JSON identic la octet; salvare atomică (tmp + fsync + `os.replace`, curățare la eroare); G4-G8 curate.
-- Iterația 1: `validate()` ridica `IndexError` la `time_signature=()`; reparat (se raportează problema și se sar verificările de măsuri), test de regresie adăugat.
-- Abateri: `Audio.stems` tuplu de perechi (imutabilitate); `from_dict` respinge și el `format_version > 1`; `from_dict` verifică doar chei și containere, tipurile scalare nu (validate le presupune corecte).
-- Commit: c801d11
-
-### Pasul 8: audio_io.py (2026-12-11) PASS, iterații: 0 reparări
-- Creat: `backend/tabstudio/audio_io.py`, `backend/tests/test_audio_io.py` (16 teste). Modificat: `progress.md`. Dependențe: nicio schimbare.
-- Poarta: pytest 88 passed (cu slow); ruff check + format OK; `git status`: doar cele 2 fișiere noi. Verificator Sonnet: PASS; mutații prinse: PCM_16, scriere neatomică, id din nume, limită dezactivată, mono nedublicat, resample omis; test sintetic: sinus 1 kHz la 48→44,1 kHz își păstrează frecvența, eroare de durată 0,0 ms; 3 și 8 canale, fișier gol → `DecodeError`.
-- Abateri/decizii: `AudioInfo` definit de noi (câmpurile de mai sus); sursă lipsă → `FileNotFoundError`; extensie audio cunoscută dar ilizibilă → `DecodeError`, extensie necunoscută → `UnsupportedFormatError`.
-- Nerezolvat (minor): nicio mutație pe calitatea soxr (HQ→LQ) și pe `_clip` nu e prinsă de teste; director părinte read-only netestat.
-- Commit: 57e36bd.
-
-### Pasul 9: stages.py, cache-ul (2026-12-11) PASS, iterații: 0 reparări
-- Creat: `backend/tabstudio/stages.py`, `backend/tests/test_stages.py` (35 teste). Modificat: `progress.md`. Dependențe: nicio schimbare.
-- Poarta: pytest 123 passed (cu slow; 122 la verificator + testul non-ASCII adăugat de orchestrator); ruff check + format OK; G4-G8 curate (verificator Sonnet: PASS).
-- Mutații (Sonnet): 16 prinse (versiune/parametri/amonte ignorate, cheie neverificată, ieșiri neverificate, chei nesortate, scriere directă, fără `os.replace`, `.tmp` necurățat, verificări din `mark_done`, `invalidate` nul, marcaj corupt ridică excepție). Supraviețuitor: `ensure_ascii` → test non-ASCII adăugat.
-- Decizii: cheia JSON se numește literal `"STAGE_VERSION"`; `mark_done` cere fișiere existente (nu directoare).
-- Nerezolvat (minor): marker `slow` neînregistrat (avertisment pytest, din Pasul 2).
-- Commit: 57e36bd.
-
-### Pasul 10: separation.py (2026-12-11) PASS, iterații: 0 reparări (teste întărite de orchestrator)
-- Creat: `backend/tabstudio/separation.py`, `backend/tests/test_separation.py` (11 rapide + 1 slow). Modificat: `progress.md`. Dependențe: nicio schimbare.
-- Poarta: pytest 135 passed în 12,8 s (cu slow; testul slow Demucs ≈ 6,5 s); ruff check + format OK; G4–G8 curate (verificator Sonnet: PASS; doar cele 2 fișiere noi în `git status`).
-- Mutații (Sonnet): 12 prinse (fără scalare/scalare parțială, fără log, rest fără piano, fără set_num_threads, progress oprit, tqdm nerestaurat, other.flac lipsă, fără denormalizare, device greșit…). 7 supraviețuitori, apoi acoperiți de orchestrator cu teste noi: căi de ieșire, forward `shifts`/`overlap`/`num_workers`, threads implicit, `inference_mode`, progres cu shifts=2. Rămân neprinse: `progress(1.0)` final redundant și clamp-ul de monotonie (au și plasă în shim).
-- Abateri: `std=0` → 1.0 (intrare mută); `threads < 1` și sample-rate diferit → `ValueError`; număr de cadre diferit → `RuntimeError`; nicio notificare de progres 0.0 la start.
-- Nerezolvat (minor): marker `slow` neînregistrat (avertisment pytest). Calitatea separării pe chitară reală se măsoară la Pasul 22.
-- Commit: 57e36bd.
-
-### Pasul 11: transcription.py, ieșirea brută (2026-12-11) PASS, iterații: 1 reverificare
-- Creat: `backend/tabstudio/transcription.py`, `backend/tests/test_transcription.py` (14 teste). Modificat: `progress.md`. Dependențe: nicio schimbare (`mir_eval` 0.8.2 deja în mediu prin basic-pitch).
-- Poarta: vezi raportul verificatorului în sesiune (pytest complet + ruff); profilare în „Stare curentă”.
-- Abatere de la plan: testul slow cere F1 ≥ 0.8 DOAR după un prag de amplitudine 0.5 (stand-in pentru Pasul 12) și recall brut ≥ 0.95. Brut: F1 0.788 (precizie 0.65, recall 1.0), toate cele 14 note în plus sunt fantome de octavă (+12/+24) cu amplitudine 0.21–0.30, în timp ce notele reale au 0.70–0.79. Pasul 12 trebuie să aibă un test pe eliminarea lor.
-- Mutații (Sonnet, prima trecere): 13 prinse (praguri, sortare, ștergere WAV, `guitar+other`, tensorflow, melodia, dir WAV, cale model); 4 supraviețuitori (scriere neatomică, scalare la vârf, verificarea versiunii, sample-rate) acoperiți cu 4 teste noi și reverificați.
-- Commit: 57e36bd.
-
-### Pasul 13: beats.py (2026-12-12) PASS, iterații: 2 (ambele doar de întărire a testelor)
-- Creat: `backend/tabstudio/beats.py`, `backend/tests/test_beats.py` (38 rapide + 1 slow). Modificat: `progress.md`. Dependențe: nicio schimbare (`mir_eval` din basic-pitch).
-- Poarta: pytest 240 passed (cu slow); ruff check + format OK; G4-G8 curate; doar cele 2 fișiere noi. Verificator Sonnet: PASS pe versiunea finală.
-- Mutații: prima trecere 19/35 prinse (supraviețuitori: set permis {3,4}, prag 50%, ancoră, mediană, atomicitate, pași de extrapolare, toleranță, sortare, mono); orchestratorul a adăugat 15 teste; a doua trecere a lăsat 3 (ancoră = ultimul downbeat, interval local doar anterior/următor) → 3 teste noi; a treia trecere 24/24 prinse. Rămâne neprins doar `<=`→`<` la toleranță (echivalent practic).
-- Abateri/decizii: `BeatGrid.beats` e tuplu (ca `BeatMap.beats`); `duration` e doar validat (> 0), nu extinde grila peste ultima măsură; bătăi nefinite → `ValueError`; modelul lipsă → `ModelMissingError` (calea `models_dir()/beat_this/final0.ckpt`).
-- Commit: 57e36bd.
-
-### Pasul 14: quantize.py (2026-12-12) PASS, iterații: 1 (doar întărire de teste)
-- Creat: `backend/tabstudio/quantize.py`, `backend/tests/test_quantize.py` (25 teste rapide). Modificat: `progress.md`. Dependențe: nicio schimbare.
-- Poarta: pytest 265 passed (cu slow); ruff check + format OK; G4-G8 curate; doar cele 2 fișiere noi. Verificator Sonnet: PASS pe versiunea finală.
-- Mutații: prima trecere 43 (33 prinse); orchestratorul a adăugat 5 teste (extrapolare pe grilă neuniformă, grupuri goale, tie-uri); a doua trecere 59 mutații, 46 prinse, 7 echivalente. Rămân neprinse (minore): `bisect_right - 1` pe grilă neuniformă interioară, tie-break midi la cap când nota e inserată crescător, alegerea grupului de chord după sumă vs prima notă și filtrul `chord_name is not None`.
-- Decizii: tipurile Q* nedefinite în plan; ultima măsură se termină la `len(beats)//bpb` măsuri întregi (bătăi în plus la coadă ignorate); `len(times) < 2` rămâne ca gardă redundantă.
-- Commit: 57e36bd.
-
-### Pasul 15: fretboard.py (2026-12-12) PASS, iterații: 1 (întărire de teste + 1 bug real reparat)
-- Creat: `backend/tabstudio/fretboard.py`, `backend/tests/test_fretboard.py` (42 teste rapide). Modificat: `progress.md`. Dependențe: nicio schimbare.
-- Poarta: pytest 307 passed (cu slow); ruff check + format OK; G4-G8 curate; doar cele 2 fișiere noi. Verificator Sonnet: PASS pe versiunea finală (sha256 fretboard.py c8475a04…, test_fretboard.py f6dbfddb…).
-- Iterația 1: prima versiune avea tranziția Viterbi cu mână `None` pe voițe în gol (cost 0 în și din ele); reparat (starea DP = mâna efectivă). Verificatorul a găsit 35/56 mutanți supraviețuitori la prima trecere (testele nu atingeau Viterbi); 20 teste noi. A doua trecere: 59 mutații, 48 prinse, 6 echivalente.
-- Neprinse (minore): `open_bonus` implicit 0.5→0, `hand=0` în loc de moștenire la voiță în gol, primul în loc de minimul din ultimul strat Viterbi.
-- Decizii: `power_chord_bonus` adăugat (fără el G5 [43,50,55] alege 3-0-0 deschis în loc de 3-5-5); `FretCost` nu e definit în §4. Power chord cu frete din înălțime: D5 în dropd e 0-0-0.
-- Commit: 57e36bd.
-
+Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier.
 
 ### Pasul 16: ascii_tab.py (2026-12-12) PASS, iterații: 2 (separator de coloană + întărire de teste)
 - `backend/tabstudio/ascii_tab.py`: `render_ascii(song, width=100) -> str`. 6 linii e B G D A E, bare `|`, fiecare șaisprezecime = o coloană + separator `-` (frete consecutive nu se lipesc: `1-2-`), frete de două cifre lărgesc coloana pe toate corzile, numerele măsurilor (de la 1) deasupra, împărțire în rânduri sub `width`, ValueError dacă `width` e prea mic sau nota e în afara măsurii/corzii 1..6. Golden: `backend/tests/golden/ascii_tab_small.txt`.
@@ -214,13 +134,6 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Poarta (partea a): pytest 487 passed; ruff OK (inclusiv `scripts/`). Neverificat de Sonnet (infrastructură de evaluare, nu logică de produs); orchestratorul a rulat poarta.
 - **Rămân deschise la Pasul 22 (cer utilizatorul):** (b) subset GuitarSet (descărcare CC BY 4.0), (c) 1–2 melodii reale + TAB cunoscut, ascultare `guitar.flac` și Signalsmith la 0.5x/0.75x, `process <melodie> --print`, confirmarea pragurilor.
 
-## Întrebări pentru dimineață
-1. **Pasul 22(b) GuitarSet:** vrei să descarc un subset mic din GuitarSet (CC BY 4.0, doar în timpul dezvoltării, necomis în git)? Am nevoie de acordul tău explicit pentru descărcare (nume fișier, sursă, dimensiune le anunț înainte).
-2. **Pasul 22(c) melodii reale:** 1–2 melodii rock cu chitară clară (mp3) + TAB-ul lor cunoscut. Fără ele nu putem valida separarea Demucs pe chitară reală; stem-ul sintetic e aproape mut (ADR-0002).
-3. **Praguri inițiale:** confirmi F1 curat ≥ 0,9, distorsionat ≥ 0,7 (acum 0,733, marjă mică), beat F ≥ 0,9? Se pot ajusta după melodiile reale.
-4. Execuția continuă cu Faza 2 (server, frontend, motor audio) fără aceste răspunsuri; pașii 33–42 le vor folosi.
-5. **Pasul 26, confirmare vizuală:** rulează `cd frontend && npm run dev` (sau pornește aplicația) și confirmă așezarea (bară sus, TAB central, mixer pliabil dreapta, pastila jos). Eu am verificat cu o captură în browserul built-in că arată conform §4.8, dar poarta cere ochii tăi.
-
 ### Pasul 23: server.py (2026-12-12) PASS, iterații: 2 (1 FAIL condiționat de securitate: teste vacue + 2 goluri de cod)
 - `backend/tabstudio/server.py`: `create_app(token, port)` (Starlette) și `start_server() -> ServerHandle(port, token)` cu `stop()` (socket pe `127.0.0.1:0`, uvicorn în fir daemon, `log_config=None`, `proxy_headers=False`, `ws=none`). Token în `X-TabStudio-Token` sau `?t=` (compare_digest) pentru `/api/*` (inclusiv `/api/health`) și `/media/*`; static fără token. Host acceptat: `127.0.0.1:<port>` și `localhost:<port>`, altfel 403. Header-e pe TOATE răspunsurile (inclusiv 401/403/404/405/416/500): COOP, COEP, CORP, nosniff, Referrer-Policy: no-referrer; `Cache-Control: no-store` pe `/api`. `/media/<song_id>/<relpath>`: doar `.flac`/`.json`/`.alphatex`, validare pe straturi (`_is_safe_relpath`, `_is_safe_component`, `resolve()` + containment, refuz symlink/junction, ADS NTFS, nume rezervate Windows, `..`, `%2e%2e`...), Range suportat (FileResponse), căi respinse => 404. Fără CORS (OPTIONS => 405). 500 generic cu logare, re-ridicare dacă răspunsul a început.
 - Dependențe noi (pinned exact, `uv.lock` actualizat): `starlette==1.10.0`, `uvicorn==0.56.0` (runtime), `httpx==0.29.0` (dev). **De făcut:** tabelul de pin-uri din ADR-0001 nu e actualizat (se face la Pasul 40, documentația).
@@ -255,4 +168,12 @@ Format pentru o intrare (maximum ~10 rânduri):
 - `frontend/src/components/TabView.tsx` + `src/tab/` (`beatBounds.ts`, `invariant.ts`, `palette.ts`, `alphaTabSettings.ts`, `alphaTabLoader.ts`, `tabSource.ts`). alphaTab 1.9.0 (pin exact), încărcat lazy (chunk separat 1,31 MB; bundle inițial 226 kB), doar portativul TAB, player/cursor dezactivate, `useWorkers: false`, font Bravura copiat local în `public/font` (script `scripts/copy-alphatab-assets.mjs`, ignorat de git). `buildBeatBounds` ia tick din `beat.absolutePlaybackStart`, x din `onNotesX`, sortat după tick. Invariant: nr. beat-uri alphaTab = nr. evenimente din `song.json`, altfel banner `role=alert` + „Try again”. Props: `songId`, `onLayout`, `onBeatClick(tick)`. ResizeObserver adăugat (alphaTab nu reface singur layout-ul la lățime 0).
 - **Decizii:** fără plugin Vite alphaTab (nici spike-ul nu l-a folosit); alias Vite spre `alphaTab.core.mjs` ca să nu apară un chunk worker de 1,25 MB nefolosit; `staveProfile` e deprecat în 1.9.0 dar îl păstrăm conform planului (eslint-disable justificat); de reevaluat la Pasul 29.
 - Verificat real (browser built-in, server Python real): 667 beat-uri = 667 evenimente, redimensionare reconstruiește limitele, click pe beat dă tick-ul corect, nepotrivire (644 vs 667) arată alerta. Poarta: typecheck, lint, 95 teste, build; 27 mutații, cele 4 supraviețuitoare acoperite apoi cu teste (ResizeObserver, listener click, coordonate click, cursă la schimbare `songId`, StrictMode, reîncercare loader).
-- Commit: în curs.
+- Commit: c867795.
+### Faza A: Player, pașii 28–31 (2026-12-12) PASS, iterații: 1 (o corectură a orchestratorului)
+- Pasul 28 (scris în sesiunea anterioară, verificat acum): banc offline în browser 0,33 / 0,62 ms eroare medie la 0.5x / 0.75x, bypass exact la 1x; `THIRD_PARTY_NOTICES.md` (Signalsmith MIT); testul offline reparat (`memory:drums.wav`).
+- Constructor Haiku (o singură trecere): creat `src/sync/{sync,autoScroll,cursorLoop}.ts`, `src/mixer/mixerReducer.ts`, `src/player/usePlayer.ts`, `src/lib/transportKeys.ts` (+ teste); modificat `App.tsx`, `TabArea.tsx`, `TopBar.tsx` (prop `ready`, `SPEEDS` din `audio/clock`), `MixerPanel.tsx` (controlat, fără tipuri duplicate), `en.ts`, `global.css`. Cursorul e un overlay peste `TabView` (poziție din `getBoundingClientRect` la fiecare cadru), nu în DOM-ul alphaTab.
+- Corectură orchestrator: `[`/`]`/Space au și fallback pe tasta fizică (`event.code`), altfel pe tastatura românească (ă/î) nu mergeau.
+- Poarta: typecheck, lint, vitest 233 passed (25 fișiere), build OK; backend neatins (786 passed la audit). Verificat real (server Python + fixture-ul procesat, browser built-in): TAB + audio încărcate (3:00), cursorul se mișcă, click pe o notă → cursorul exact pe nota respectivă, auto-scroll pune rândul la ~30%, 0.5x/0.75x, Space pauză/reluare, Solo în timpul redării, fără erori în consolă.
+- Limite cunoscute: suspendarea auto-scroll-ului detectează doar rotița/touch (nu bara de scroll trasă sau tastatura); 5 minute fără derivă și WebView2 se verifică în Faza B (Pasul 32).
+- `.claude/launch.json` adăugat (configurația `frontend-dev` pentru preview).
+- Commit: vezi `git log` („Phase A”).

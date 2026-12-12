@@ -25,14 +25,11 @@ describe("App", () => {
     expect(labels).toEqual([en["nav.songs"], en["nav.import"], en["nav.settings"], en["nav.help"]]);
   });
 
-  it("toggles between Play and Pause", () => {
+  it("keeps Play disabled until a song is open", () => {
     render(<App />);
 
-    fireEvent.click(screen.getByRole("button", { name: en["transport.play"] }));
-    screen.getByRole("button", { name: en["transport.pause"] });
-
-    fireEvent.click(screen.getByRole("button", { name: en["transport.pause"] }));
-    screen.getByRole("button", { name: en["transport.play"] });
+    const play = screen.getByRole("button", { name: en["transport.play"] });
+    expect((play as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("moves the pressed state to the clicked speed", () => {

@@ -1,8 +1,6 @@
+import { SPEEDS, type Speed } from "../audio/clock";
 import { formatTime } from "../lib/time";
 import { t } from "../i18n/t";
-
-/** Playback speeds offered in the MVP (plan §2). */
-export const SPEEDS = [0.5, 0.75, 1] as const;
 
 export interface TopBarProps {
   playing: boolean;
@@ -10,10 +8,12 @@ export interface TopBarProps {
   position: number;
   /** Total duration in seconds, 0 when no song is open. */
   duration: number;
-  speed: number;
+  speed: Speed;
+  /** False until a song is loaded: play and seek are disabled. */
+  ready: boolean;
   onTogglePlay: () => void;
   onSeek: (seconds: number) => void;
-  onSpeedChange: (speed: number) => void;
+  onSpeedChange: (speed: Speed) => void;
 }
 
 function PlayIcon() {
@@ -39,6 +39,7 @@ export function TopBar({
   position,
   duration,
   speed,
+  ready,
   onTogglePlay,
   onSeek,
   onSpeedChange,
@@ -51,6 +52,7 @@ export function TopBar({
         className="transport-primary"
         aria-label={playLabel}
         title={playLabel}
+        disabled={!ready}
         onClick={onTogglePlay}
       >
         {playing ? <PauseIcon /> : <PlayIcon />}
@@ -64,6 +66,7 @@ export function TopBar({
         min={0}
         max={duration}
         step={0.01}
+        disabled={!ready}
         value={Math.min(position, duration)}
         onChange={(event) => {
           onSeek(Number(event.currentTarget.value));

@@ -20,6 +20,13 @@ export const en = {
   "tab.beatMismatch": "The tab shows {actual} beats, but the song has {expected} events. The beats and the song do not match, so the cursor would be out of step with the music.",
   "tab.retry": "Try again",
 
+  "player.loading": "Loading the audio…",
+  "player.error.fetch": "The audio could not be downloaded. Check the song files, then open the song again.",
+  "player.error.decode": "One of the audio tracks could not be read. Re-import the song.",
+  "player.error.worklet": "The audio engine could not start. Restart TabStudio.",
+  "player.error.unsupported": "This audio device does not run at 44.1 kHz, so the song cannot be played.",
+  "player.error.generic": "The song could not be prepared for playback.",
+
   "mixer.title": "Mixer",
   "mixer.expand": "Expand mixer",
   "mixer.collapse": "Collapse mixer",

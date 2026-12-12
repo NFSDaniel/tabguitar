@@ -1,11 +1,18 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { en } from "../i18n/en";
+import { initialMixerState, type MixerState } from "../mixer/mixerReducer";
 import { MixerPanel } from "./MixerPanel";
+
+function renderPanel(tracks: MixerState = initialMixerState()) {
+  const onAction = vi.fn();
+  render(<MixerPanel tracks={tracks} onAction={onAction} />);
+  return onAction;
+}
 
 describe("MixerPanel", () => {
   it("starts expanded with one row per track", () => {
-    render(<MixerPanel />);
+    renderPanel();
 
     const toggle = screen.getByRole("button", { name: en["mixer.collapse"] });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -16,7 +23,7 @@ describe("MixerPanel", () => {
   });
 
   it("collapses and expands when the toggle is pressed", () => {
-    render(<MixerPanel />);
+    renderPanel();
 
     fireEvent.click(screen.getByRole("button", { name: en["mixer.collapse"] }));
 
@@ -31,17 +38,25 @@ describe("MixerPanel", () => {
     expect(document.getElementById("mixer-tracks")?.hidden).toBe(false);
   });
 
-  it("starts the click track muted and toggles mute and solo", () => {
-    render(<MixerPanel />);
+  it("shows the state it is given on the mute and solo buttons", () => {
+    const tracks = initialMixerState();
+    renderPanel({ ...tracks, click: { ...tracks.click, mute: false }, guitar: { ...tracks.guitar, solo: true } });
 
-    const clickMute = screen.getByRole("button", { name: "Mute Click" });
-    expect(clickMute.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(clickMute);
-    expect(clickMute.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Mute Click" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Solo Guitar" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Solo Bass" }).getAttribute("aria-pressed")).toBe("false");
+  });
 
-    const guitarSolo = screen.getByRole("button", { name: "Solo Guitar" });
-    expect(guitarSolo.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(guitarSolo);
-    expect(guitarSolo.getAttribute("aria-pressed")).toBe("true");
+  it("reports mute, solo and volume changes as actions", () => {
+    const onAction = renderPanel();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mute Click" }));
+    expect(onAction).toHaveBeenLastCalledWith({ type: "toggleMute", track: "click" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Solo Guitar" }));
+    expect(onAction).toHaveBeenLastCalledWith({ type: "toggleSolo", track: "guitar" });
+
+    fireEvent.change(screen.getByRole("slider", { name: "Volume of Bass" }), { target: { value: "0.25" } });
+    expect(onAction).toHaveBeenLastCalledWith({ type: "setVolume", track: "bass", vol: 0.25 });
   });
 });

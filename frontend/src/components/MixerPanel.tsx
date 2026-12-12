@@ -1,10 +1,9 @@
 import { useState } from "react";
+import { TRACK_NAMES, type TrackName } from "../audio/gains";
 import { type MessageKey, t } from "../i18n/t";
+import type { MixerAction, MixerState } from "../mixer/mixerReducer";
 
-export const TRACK_IDS = ["guitar", "vocals", "bass", "drums", "rest", "click"] as const;
-export type TrackId = (typeof TRACK_IDS)[number];
-
-const TRACK_LABEL: Record<TrackId, MessageKey> = {
+const TRACK_LABEL: Record<TrackName, MessageKey> = {
   guitar: "mixer.track.guitar",
   vocals: "mixer.track.vocals",
   bass: "mixer.track.bass",
@@ -13,36 +12,16 @@ const TRACK_LABEL: Record<TrackId, MessageKey> = {
   click: "mixer.track.click",
 };
 
-interface TrackState {
-  muted: boolean;
-  soloed: boolean;
-  /** 0 to 1. */
-  volume: number;
+export interface MixerPanelProps {
+  /** Current state of every track. */
+  tracks: MixerState;
+  /** Called with the action for each change the user makes. */
+  onAction: (action: MixerAction) => void;
 }
 
-/** The click track starts muted (plan §2). */
-function initialTracks(): Record<TrackId, TrackState> {
-  return {
-    guitar: { muted: false, soloed: false, volume: 1 },
-    vocals: { muted: false, soloed: false, volume: 1 },
-    bass: { muted: false, soloed: false, volume: 1 },
-    drums: { muted: false, soloed: false, volume: 1 },
-    rest: { muted: false, soloed: false, volume: 1 },
-    click: { muted: true, soloed: false, volume: 1 },
-  };
-}
-
-/**
- * Right-hand mixer, collapsible. The rows are placeholders: the state lives in this component
- * only and is not sent to the audio engine yet (Step 28 wires it).
- */
-export function MixerPanel() {
+/** Right-hand mixer, collapsible. Controlled: the state and the changes come from the owner. */
+export function MixerPanel({ tracks, onAction }: MixerPanelProps) {
   const [open, setOpen] = useState(true);
-  const [tracks, setTracks] = useState<Record<TrackId, TrackState>>(initialTracks);
-
-  function update(id: TrackId, change: Partial<TrackState>) {
-    setTracks((previous) => ({ ...previous, [id]: { ...previous[id], ...change } }));
-  }
 
   const toggleLabel = open ? t("mixer.collapse") : t("mixer.expand");
 
@@ -67,28 +46,28 @@ export function MixerPanel() {
       </div>
 
       <div id="mixer-tracks" hidden={!open}>
-        {TRACK_IDS.map((id) => {
-          const name = t(TRACK_LABEL[id]);
-          const state = tracks[id];
+        {TRACK_NAMES.map((track) => {
+          const name = t(TRACK_LABEL[track]);
+          const state = tracks[track];
           return (
-            <div className="mixer-track" key={id}>
+            <div className="mixer-track" key={track}>
               <span className="mixer-track-name">{name}</span>
               <button
                 type="button"
-                aria-pressed={state.muted}
+                aria-pressed={state.mute}
                 aria-label={t("mixer.muteAria", { track: name })}
                 onClick={() => {
-                  update(id, { muted: !state.muted });
+                  onAction({ type: "toggleMute", track });
                 }}
               >
                 {t("mixer.mute")}
               </button>
               <button
                 type="button"
-                aria-pressed={state.soloed}
+                aria-pressed={state.solo}
                 aria-label={t("mixer.soloAria", { track: name })}
                 onClick={() => {
-                  update(id, { soloed: !state.soloed });
+                  onAction({ type: "toggleSolo", track });
                 }}
               >
                 {t("mixer.solo")}
@@ -98,10 +77,10 @@ export function MixerPanel() {
                 min={0}
                 max={1}
                 step={0.01}
-                value={state.volume}
+                value={state.vol}
                 aria-label={t("mixer.volumeAria", { track: name })}
                 onChange={(event) => {
-                  update(id, { volume: Number(event.currentTarget.value) });
+                  onAction({ type: "setVolume", track, vol: Number(event.currentTarget.value) });
                 }}
               />
             </div>

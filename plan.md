@@ -5,6 +5,24 @@
 
 ---
 
+## Execuția pe faze (decis 2026-12-12, la cererea utilizatorului)
+
+Cei 42 de pași rămân specificația (§5). Din 2026-12-12 **execuția se face pe faze**, nu pe micro-pași: un constructor Haiku primește o fază întreagă (pașii care ating același modul), orchestratorul verifică faza (diff + poarta G1–G8 prin comenzi reale) și se oprește pentru acordul utilizatorului înainte de faza următoare. Pașii marcați „Sonnet” în §5 (investigativi) pot fi preluați de orchestrator în cadrul fazei.
+
+**Starea la auditul din 2026-12-12:** pașii 1–27 făcuți și comiși (`c867795`); Pasul 22 doar partea (a) sintetică; Pasul 28 (motorul audio) scris și verificat la audit (bancul offline trece), comis cu Faza A. Din 2026-12-12 fazele rulează autonom (C → D → 40–41), cu commit local după fiecare poartă trecută; B, 39 și 42 cer utilizatorul.
+
+| Faza | Pași | Module / fișiere | Punct de verificare (pe lângă G1–G8) | Cine |
+|---|---|---|---|---|
+| **A. Player** | 28 (finalizare), 29, 30, 31 | `frontend/src/audio/`, `src/sync/`, `src/mixer/`, `src/player/`, `TopBar`, `MixerPanel`, `TabArea`, `App` | typecheck, lint, vitest, build; bancul offline `bench.html` (eroare medie < 1 ms, bypass exact la 1x); redare reală în browser pe serverul Python (cursor, seek prin click, viteze, M/S) | Haiku + orchestrator |
+| **B. Validare cu utilizatorul** | 32, 22 (b)/(c) | doar `progress.md`, `docs/evaluation.md`, eventual praguri în `backend/tests/support/quality.py` | checklist-ul Pasului 32 semnat de utilizator în WebView2 (3 viteze, seek, M/S, 5 min fără derivă, CPU/memorie); melodii reale + GuitarSet (cer acordul la descărcare) | utilizatorul + orchestrator |
+| **C. Fluxuri de utilizare** | 33, 34, 35, 36 | `frontend/src/components/` (modale Import, Melodiile mele, Setări, Ajutor), `src/api/client.ts`; backend doar aditiv (ex. endpoint de diagnostic în `server.py`) | vitest pe reduceri/formatări; import real end-to-end prin SSE în browser; export `.gp` deschis din nou în alphaTab | Haiku |
+| **D. Împachetare** | 37, 38 | `packaging/tabstudio.spec`, `packaging/installer.iss`, `scripts/build.ps1` | `dist` rulează local cap-coadă; installer construit, dimensiune notată | orchestrator / Sonnet |
+| **E. Lansare** | 39, 40, 41, 42 | `docs/`, `README.md`, `THIRD_PARTY_NOTICES.md`, `docs/release-checklist.md` | Sandbox offline + PC-ul prietenului (utilizatorul); docs EN aprobate înainte de RO; tag și release doar cu acordul utilizatorului | Haiku (texte) + utilizatorul |
+
+Paralelism: B poate rula în paralel cu C (fișiere independente). D depinde de C (frontend-ul final intră în `dist`), E depinde de D.
+
+---
+
 ## 0. Protocolul de lucru (de citit primul)
 
 ### 0.1 Roluri

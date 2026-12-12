@@ -4,8 +4,8 @@
 
 ## Stare curentă
 
-- **Pasul curent:** 16. `ascii_tab.py` (Faza 1). Pasul 15 (`fretboard.py`, 42 teste rapide) trecut: verificatorul Sonnet a dat PASS pe versiunea finală; pytest complet 307 passed, ruff curat. Necomis (așteaptă verificarea și commit-ul părintelui).
-- **Ultimul pas comis:** 12 (vezi `git log`).
+- **Pasul curent:** 17. `alphatex.py` (Faza 1). Pasul 16 (`ascii_tab.py`, 10 teste) trecut: verificator Sonnet PASS (25 mutații, 3 supraviețuitori acoperiți apoi de 3 teste noi; verificat de orchestrator); pytest complet 317 passed, ruff curat. Pașii 13–15 comiși; Pasul 16 e comis imediat după această actualizare. Orchestrarea pașilor 16+ rulează în sesiunea părinte (aplicația refuză `start_session` din ture automate), cu sub-agenți Haiku/Sonnet.
+- **Ultimul pas comis:** 15 (vezi `git log`).
 - **Pasul 15, ce funcționează:** `backend/tabstudio/fretboard.py`: `candidates(midi, tuning, max_fret=22) -> list[(string, fret)]` (sortat după fret, apoi coardă), `FretCost` (frozen: height_weight 1.0, span_weight 1.0, open_bonus 0.5, hand_move_weight 1.0, max_states 50, max_span 4, **power_chord_bonus 20.0**, câmp adăugat față de plan) și `assign_positions(qmeasures, tuning, cost=FretCost()) -> list[Measure]`. Viterbi exact cu starea = poziția efectivă a mâinii (cel mai mic fret nenul; o voiță toată în gol moștenește poziția anterioară; pauzele păstrează poziția). Stări per eveniment: beam search (lățime 200) -> primele 50 după cost static, plus forme power chord (rădăcina pe coarda 6/5/4, frete calculate din înălțime, deci 0-2-2 în standard/eb dar D5 în dropd = 0-0-0). Cădere grațioasă: note fără candidat sunt eliminate, apoi cea mai slabă (confidență mică, la egalitate midi mai mare) până apare o voiță validă; eveniment gol -> pauză (`chord_name=None`); nu ridică niciodată excepții. Fuzz 600 cazuri, validate() trece, 0,02 s/208 evenimente.
 - **Pasul 14, ce funcționează:** `backend/tabstudio/quantize.py`: `quantize(groups, grid) -> list[QMeasure]` (pur). Tipuri definite de noi (nu erau în plan): `QNote(midi, t_onset, confidence)`, `QEvent(pos16, dur16, chord_name, notes)`, `QMeasure(index, start_beat, events)` (tupluri, frozen). Timp -> pătrime fracționară prin interpolare între bătăi (extrapolare cu primul/ultimul interval), `pos16 = floor(q*4+0.5)`; grupuri în afara măsurilor sau fără note sunt ignorate; același pos16 se unește (aceeași notă: confidența mai mare; max 6 cele mai puternice, la egalitate midi mai mic; chord_name de la grupul cel mai puternic doar dacă mulțimea de note coincide); durata până la următorul onset/bară, împărțită lacom (cea mai mare valoare permisă, restul pauze); goluri și măsuri goale = pauze lacome. Număr de măsuri = `len(beats)//beats_per_bar`. Ieșirea trece `song_model.validate` (verificat cu 400 de grupuri aleatorii, 4/4 și 3/4, rampă 100→130).
 - **Pasul 13, ce funcționează:** `backend/tabstudio/beats.py`: `detect_beats(song_dir, *, source="mix"|"drums") -> RawBeats(beats, downbeats)` (beat_this `Audio2Beats` pe CPU, `dbn=False`, mono din `audio/mix.flac` sau `stems/drums.flac`, scrie atomic `analysis/beats.json` cu `format_version` 1), `load_beats_raw`, `STAGE_VERSION = 1`, și funcția pură `build_beat_grid(raw, duration) -> BeatGrid(beats_per_bar, beats: tuple[Beat], tempo_bpm_median)`. Reguli: bătăi sortate/deduplicate; downbeat-urile se mapează la cea mai apropiată bătaie (ignorate dacă > 0,4 × intervalul local mediu); `beats_per_bar` = spațierea cea mai frecventă dintre {3,4}, implicit 4 la lipsă/egalitate/spațiere în afara {3,4}/sub 50%; ancora = primul downbeat, se extrapolează înapoi `(-ancoră) % bpb` bătăi (pickup de 1 bătaie în 4/4 → 3) și înainte până la măsură completă; `downbeat` e pozițional. Fixture rampă 100→130 BPM: F-measure 1.0 (brut și după grilă), tempo median 115,4.
@@ -72,14 +72,14 @@ Format pentru o intrare (maximum ~10 rânduri):
 - uv: `irm … | iex` a fost blocat de sistemul de permisiuni; instalat prin `pip install --user uv` (0.13.14).
 - Poarta: G1 pytest 1 passed; G2 ruff check + format OK; G3 după ștergerea `.venv`: `uv sync --locked` + `check_env.py` ies cu 0 ((a) CPU, (b) fără TF, (c) MP3 OK, (d) importuri OK, inclusiv submodule), Basic Pitch ONNX a detectat corect un A3 sintetic, fără `tensorflow` în `sys.modules`; `uv pip check`: doar incompatibilitatea tensorflow așteptată (vezi probleme cunoscute).
 - Decizii: ADR-0001. Lecție: `check_env` importa doar pachetele de top și nu prindea `pkg_resources` lipsă; acum importă și submodulele folosite de pipeline.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 2: Căi, descărcarea modelelor, încărcare offline (2026-12-11) PASS, iterații: 0 reparări (1 corectură de orchestrator)
 - Creat: `backend/tabstudio/paths.py`, `backend/tabstudio/models.py`, `scripts/fetch_models.py`, `backend/tests/test_paths.py` (16 teste), `backend/tests/test_models_offline.py` (4 rapide + 1 slow). Modificat: `progress.md`. `models/` (ignorat de git) conține modelele și `manifest.json`.
 - Dependențe: nicio schimbare. Modele: vezi „Stare curentă”.
 - Poarta: pytest 22 passed (cu slow, de două ori, fără flakiness); ruff check + format OK; `fetch_models.py` a doua rulare: doar `[ok]`, mtime-uri neschimbate; test offline (connect blocat, TORCH_HOME gol rămas gol) trece; `models/` ignorat; manifest cu licențe, sha256 verificate cu `sha256sum`. Verificator Sonnet: PASS.
 - Decizii: Haiku a scris paths/models/teste; `fetch_models.py` scris de orchestrator. Corectură: `load_demucs` pica pe `weights_only` (torch 2.15), rezolvat cu `safe_globals([HTDemucs, Fraction])`. Fișierele yaml demucs și `nmp.onnx` se copiază din pachetele instalate, nu se descarcă.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 3: Generatorul de audio sintetic (2026-12-11) PASS, iterații: 0 reparări
 - Creat: `backend/tests/support/{__init__,synth}.py`, `backend/tests/test_synth.py` (13 teste), `scripts/make_sync_fixture.py`, fixture în `spikes/sync/public/fixture/` (`guitar.flac`, `drums.flac`, `beats.json`, `song.alphatex`). Modificat: `progress.md`.
@@ -87,27 +87,27 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Poarta: pytest 35 passed (cu slow); ruff check + format OK; fixture determinist (hash-uri identice la a doua rulare), 44,1 kHz stereo PCM_24, 180,51 s, bătăi strict crescătoare 100→129,9 BPM, 86 măsuri alphaTex cu suma duratelor corectă, onset-uri aliniate cu grila. Verificator Sonnet: PASS.
 - Decizii: excitația Karplus-Strong e zgomot integrat de două ori și detrendat (zgomotul uniform simplu dădea vârf FFT pe armonice); documentat în docstring. Fixture-ul nu e ignorat de git (~11,6 MB).
 - Rămas: utilizatorul ascultă fixture-ul și confirmă (chitară + metronom).
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 4: Spike A, împachetarea (2026-12-11) PASS (poarta spike: G3; G4/G7 relaxate), iterații: 0 repară, 3 builduri
 - Creat: `spikes/packaging/{spike_worker.py,spike.spec,sandbox.wsb,README.md}`, `docs/adr/0002-packaging.md`. În plus (nelistate): `spikes/packaging/{prepare_inputs.py,prepare_dist.py,run_in_sandbox.ps1,.gitignore}`. Ignorate de git: `dist/`, `build/`, `sandbox_out/`, `_out/`, `build.log`; `input_10s.wav` (2,6 MB) rămâne ca intrare.
 - Dependențe: PyInstaller doar prin `uv run --with` (nefixat).
 - Poarta: ruff OK; pornire: 34 passed (non-slow); Sandbox: exe exit 0 de două ori, `network_reachable: false`, 66 note, 31 bătăi / 17 downbeat-uri, `guitar.wav` scris (stem aproape mut, vezi probleme cunoscute).
 - Decizii: PyInstaller, nu Planul B (ADR-0002). Eșec Sandbox #1: `vcruntime140_threads.dll` lipsă, rezolvat în spec; build #1: `torch.testing` exclus din greșeală.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 5: Spike B, sincronizarea (2026-12-11) PASS, confirmat auditiv de utilizator (poarta spike: G3; G4/G7 relaxate)
 - Creat: `spikes/sync/{package.json,package-lock.json,tsconfig.json,vite.config.ts,index.html,bench.html,scripts/copy-assets.mjs}`, `spikes/sync/src/{sync.ts,sync.test.ts,gains.ts,engine.ts,engine.worklet.ts,score.ts,main.ts,bench.ts}`, `docs/adr/0003..0005`. Modificat: `.gitignore` (+`spikes/sync/public/font/`), `progress.md`.
 - Dependențe npm (exacte): @coderline/alphatab 1.9.0, signalsmith-stretch 1.3.2, @soundtouchjs/core 2.1.1, vite 8.4.2, vitest 5.1.2, typescript 7.0.2.
 - Poarta: vitest 18 passed; `tsc --noEmit` ok; `vite build` ok; bench offline (vezi „Stare curentă”); ceas în timp real: pantă 0.501/0.4996 s/s la 0.5x, fără pași înapoi, pauză îngheață ceasul; consolă fără erori; `crossOriginIsolated` true.
 - Decizii: Signalsmith (ADR-0003); cursor propriu + formula `srcPosAudible` (ADR-0004); server HTTP confirmat tehnic (ADR-0005).
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 6: Retrospectiva Fazei 0 (2026-12-11) în așteptarea aprobării utilizatorului
 - Modificat: `plan.md` (§2, §4.7, §5 Pașii 11, 17, 22, 25, 27, 28, 29, 37, 38, §7), `progress.md`. Numărul (42) și ordinea pașilor neschimbate; contractele din §4 păstrate, §4.7 completat (formula `srcPosAudible`, sursa tick-ului, subsetul alphaTex, cerințe CSP/COOP/COEP).
 - Verificare de pornire înainte: pytest not slow 34 passed; ruff curat; `npm test --prefix spikes/sync` 18 passed.
 - Decizii: Signalsmith (ADR-0003), PyInstaller `--onedir` confirmat (ADR-0002), alphaTab 1.9.0 + cursor propriu (ADR-0004), server HTTP confirmat (ADR-0005), fără FFmpeg (ADR-0001). Riscuri Spike A/B închise; riscuri noi în §7.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 7: song_model.py (2026-12-11) PASS, iterații: 1 reparare
 - Creat: `backend/tabstudio/song_model.py`, `backend/tests/test_song_model.py` (37 teste). Modificat: `progress.md`. Dependențe: nicio schimbare.
@@ -121,7 +121,7 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Poarta: pytest 88 passed (cu slow); ruff check + format OK; `git status`: doar cele 2 fișiere noi. Verificator Sonnet: PASS; mutații prinse: PCM_16, scriere neatomică, id din nume, limită dezactivată, mono nedublicat, resample omis; test sintetic: sinus 1 kHz la 48→44,1 kHz își păstrează frecvența, eroare de durată 0,0 ms; 3 și 8 canale, fișier gol → `DecodeError`.
 - Abateri/decizii: `AudioInfo` definit de noi (câmpurile de mai sus); sursă lipsă → `FileNotFoundError`; extensie audio cunoscută dar ilizibilă → `DecodeError`, extensie necunoscută → `UnsupportedFormatError`.
 - Nerezolvat (minor): nicio mutație pe calitatea soxr (HQ→LQ) și pe `_clip` nu e prinsă de teste; director părinte read-only netestat.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 9: stages.py, cache-ul (2026-12-11) PASS, iterații: 0 reparări
 - Creat: `backend/tabstudio/stages.py`, `backend/tests/test_stages.py` (35 teste). Modificat: `progress.md`. Dependențe: nicio schimbare.
@@ -129,7 +129,7 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Mutații (Sonnet): 16 prinse (versiune/parametri/amonte ignorate, cheie neverificată, ieșiri neverificate, chei nesortate, scriere directă, fără `os.replace`, `.tmp` necurățat, verificări din `mark_done`, `invalidate` nul, marcaj corupt ridică excepție). Supraviețuitor: `ensure_ascii` → test non-ASCII adăugat.
 - Decizii: cheia JSON se numește literal `"STAGE_VERSION"`; `mark_done` cere fișiere existente (nu directoare).
 - Nerezolvat (minor): marker `slow` neînregistrat (avertisment pytest, din Pasul 2).
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 10: separation.py (2026-12-11) PASS, iterații: 0 reparări (teste întărite de orchestrator)
 - Creat: `backend/tabstudio/separation.py`, `backend/tests/test_separation.py` (11 rapide + 1 slow). Modificat: `progress.md`. Dependențe: nicio schimbare.
@@ -137,28 +137,28 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Mutații (Sonnet): 12 prinse (fără scalare/scalare parțială, fără log, rest fără piano, fără set_num_threads, progress oprit, tqdm nerestaurat, other.flac lipsă, fără denormalizare, device greșit…). 7 supraviețuitori, apoi acoperiți de orchestrator cu teste noi: căi de ieșire, forward `shifts`/`overlap`/`num_workers`, threads implicit, `inference_mode`, progres cu shifts=2. Rămân neprinse: `progress(1.0)` final redundant și clamp-ul de monotonie (au și plasă în shim).
 - Abateri: `std=0` → 1.0 (intrare mută); `threads < 1` și sample-rate diferit → `ValueError`; număr de cadre diferit → `RuntimeError`; nicio notificare de progres 0.0 la start.
 - Nerezolvat (minor): marker `slow` neînregistrat (avertisment pytest). Calitatea separării pe chitară reală se măsoară la Pasul 22.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 11: transcription.py, ieșirea brută (2026-12-11) PASS, iterații: 1 reverificare
 - Creat: `backend/tabstudio/transcription.py`, `backend/tests/test_transcription.py` (14 teste). Modificat: `progress.md`. Dependențe: nicio schimbare (`mir_eval` 0.8.2 deja în mediu prin basic-pitch).
 - Poarta: vezi raportul verificatorului în sesiune (pytest complet + ruff); profilare în „Stare curentă”.
 - Abatere de la plan: testul slow cere F1 ≥ 0.8 DOAR după un prag de amplitudine 0.5 (stand-in pentru Pasul 12) și recall brut ≥ 0.95. Brut: F1 0.788 (precizie 0.65, recall 1.0), toate cele 14 note în plus sunt fantome de octavă (+12/+24) cu amplitudine 0.21–0.30, în timp ce notele reale au 0.70–0.79. Pasul 12 trebuie să aibă un test pe eliminarea lor.
 - Mutații (Sonnet, prima trecere): 13 prinse (praguri, sortare, ștergere WAV, `guitar+other`, tensorflow, melodia, dir WAV, cale model); 4 supraviețuitori (scriere neatomică, scalare la vârf, verificarea versiunii, sample-rate) acoperiți cu 4 teste noi și reverificați.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 13: beats.py (2026-12-12) PASS, iterații: 2 (ambele doar de întărire a testelor)
 - Creat: `backend/tabstudio/beats.py`, `backend/tests/test_beats.py` (38 rapide + 1 slow). Modificat: `progress.md`. Dependențe: nicio schimbare (`mir_eval` din basic-pitch).
 - Poarta: pytest 240 passed (cu slow); ruff check + format OK; G4-G8 curate; doar cele 2 fișiere noi. Verificator Sonnet: PASS pe versiunea finală.
 - Mutații: prima trecere 19/35 prinse (supraviețuitori: set permis {3,4}, prag 50%, ancoră, mediană, atomicitate, pași de extrapolare, toleranță, sortare, mono); orchestratorul a adăugat 15 teste; a doua trecere a lăsat 3 (ancoră = ultimul downbeat, interval local doar anterior/următor) → 3 teste noi; a treia trecere 24/24 prinse. Rămâne neprins doar `<=`→`<` la toleranță (echivalent practic).
 - Abateri/decizii: `BeatGrid.beats` e tuplu (ca `BeatMap.beats`); `duration` e doar validat (> 0), nu extinde grila peste ultima măsură; bătăi nefinite → `ValueError`; modelul lipsă → `ModelMissingError` (calea `models_dir()/beat_this/final0.ckpt`).
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 14: quantize.py (2026-12-12) PASS, iterații: 1 (doar întărire de teste)
 - Creat: `backend/tabstudio/quantize.py`, `backend/tests/test_quantize.py` (25 teste rapide). Modificat: `progress.md`. Dependențe: nicio schimbare.
 - Poarta: pytest 265 passed (cu slow); ruff check + format OK; G4-G8 curate; doar cele 2 fișiere noi. Verificator Sonnet: PASS pe versiunea finală.
 - Mutații: prima trecere 43 (33 prinse); orchestratorul a adăugat 5 teste (extrapolare pe grilă neuniformă, grupuri goale, tie-uri); a doua trecere 59 mutații, 46 prinse, 7 echivalente. Rămân neprinse (minore): `bisect_right - 1` pe grilă neuniformă interioară, tie-break midi la cap când nota e inserată crescător, alegerea grupului de chord după sumă vs prima notă și filtrul `chord_name is not None`.
 - Decizii: tipurile Q* nedefinite în plan; ultima măsură se termină la `len(beats)//bpb` măsuri întregi (bătăi în plus la coadă ignorate); `len(times) < 2` rămâne ca gardă redundantă.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
 
 ### Pasul 15: fretboard.py (2026-12-12) PASS, iterații: 1 (întărire de teste + 1 bug real reparat)
 - Creat: `backend/tabstudio/fretboard.py`, `backend/tests/test_fretboard.py` (42 teste rapide). Modificat: `progress.md`. Dependențe: nicio schimbare.
@@ -166,4 +166,11 @@ Format pentru o intrare (maximum ~10 rânduri):
 - Iterația 1: prima versiune avea tranziția Viterbi cu mână `None` pe voițe în gol (cost 0 în și din ele); reparat (starea DP = mâna efectivă). Verificatorul a găsit 35/56 mutanți supraviețuitori la prima trecere (testele nu atingeau Viterbi); 20 teste noi. A doua trecere: 59 mutații, 48 prinse, 6 echivalente.
 - Neprinse (minore): `open_bonus` implicit 0.5→0, `hand=0` în loc de moștenire la voiță în gol, primul în loc de minimul din ultimul strat Viterbi.
 - Decizii: `power_chord_bonus` adăugat (fără el G5 [43,50,55] alege 3-0-0 deschis în loc de 3-5-5); `FretCost` nu e definit în §4. Power chord cu frete din înălțime: D5 în dropd e 0-0-0.
-- Commit: — (în așteptare)
+- Commit: 57e36bd.
+
+
+### Pasul 16: ascii_tab.py (2026-12-12) PASS, iterații: 2 (separator de coloană + întărire de teste)
+- `backend/tabstudio/ascii_tab.py`: `render_ascii(song, width=100) -> str`. 6 linii e B G D A E, bare `|`, fiecare șaisprezecime = o coloană + separator `-` (frete consecutive nu se lipesc: `1-2-`), frete de două cifre lărgesc coloana pe toate corzile, numerele măsurilor (de la 1) deasupra, împărțire în rânduri sub `width`, ValueError dacă `width` e prea mic sau nota e în afara măsurii/corzii 1..6. Golden: `backend/tests/golden/ascii_tab_small.txt`.
+- Poarta: pytest 317 passed; ruff check + format OK; G4-G8 curate. Verificator Sonnet: PASS, 21/25 mutanți prinși, apoi 3 teste adăugate (limita de wrap, poziție în afara măsurii, coardă invalidă); orchestratorul a confirmat prinderea a 2 mutanți (`>=` la wrap, `<=` la bar16).
+- Decizie: separatorul `-` după fiecare coloană (abatere față de „o coloană per șaisprezecime” din plan) ca să nu apară ambiguitate (`12`).
+- Commit: în curs.

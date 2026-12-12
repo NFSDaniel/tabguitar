@@ -4,7 +4,7 @@
 
 ## Stare curentă
 
-- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Următoarea: **D (împachetare)**, în mod autonom (vezi `CLAUDE.md`); B cere utilizatorul.
+- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: build-ul trece, installer-ul e scris dar nu poate fi construit fără Inno Setup (vezi lista utilizatorului). Următoarea: pașii **40–41** (documentație); B și 39 cer utilizatorul.
 - **Ultimul commit:** `c867795` (Pasul 27). Nimic împins pe GitHub.
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
@@ -37,6 +37,8 @@
 - ADR-0003/0004 au încă statusul „pending listening confirmation” (confirmarea s-a făcut; de rescris la Pasul 40).
 
 ### Pregătiri ale utilizatorului
+- [ ] Pasul 38: acord pentru instalarea Inno Setup 6 (winget `JRSoftware.InnoSetup`, descărcare) ca să construiesc `dist\TabStudio-Setup-0.1.0.exe` și să notez dimensiunea; plus, opțional, `MicrosoftEdgeWebview2Setup.exe` (Evergreen standalone, descărcare) în `packaging/assets/` pentru instalarea offline a WebView2.
+- [ ] Pasul 37 (parțial): rularea `dist\TabStudio` în Windows Sandbox offline (Pasul 39) și o melodie reală prin worker-ul înghețat.
 - [ ] Pasul 22 (b): acord pentru descărcarea unui subset GuitarSet (CC BY 4.0).
 - [ ] Pasul 22 (c): 1–2 melodii rock mp3 cu chitară clară + TAB-ul lor; ascultare Signalsmith la 0.5x/0.75x pe chitară reală.
 - [ ] Pasul 26 + Faza C: confirmarea vizuală a așezării și a modalelor (Import, Melodiile mele, Setări, Ajutor), în WebView2.
@@ -186,3 +188,10 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Poarta: pytest 790 passed (non-slow), ruff curat; frontend typecheck, lint, vitest 351 passed, build OK (avertisment de chunk > 500 kB pentru alphaTab lazy, preexistent).
 - Verificat real (server Python cu dialoguri false de test, browser built-in): import fixture sintetic de 8 s prin SSE (progres „Separating…” → melodia se deschide singură cu TAB), „Export .gp” → „Saved”, fișierul de 3 KB se reciti în alphaTab (1 pistă, 5 măsuri), My songs / Settings / Help afișează conținutul, Escape închide, `/api/diagnostics` OK; melodia de test a fost ștearsă.
 - Neverificat: dialoguri native, ascultarea calibrării, aspect în WebView2; `onScoreReady` fără test unitar dedicat.
+
+### Faza D: împachetare, pașii 37–38 (2026-12-12) PARȚIAL (37 PASS local, 38 scris, neconstruit)
+- Executat de orchestrator (pașii sunt investigativi; planul nu îi dă lui Haiku). Creat: `packaging/{tabstudio.spec,entry_app.py,entry_worker.py,installer.iss}`, `scripts/build.ps1`. Spec cu `MERGE` (două `Analysis`, un `COLLECT`): `TabStudio.exe` fără consolă, `tabstudio-worker.exe` cu consolă; colecțiile din ADR-0002 + `webview`/`clr_loader`/`pythonnet`; `vcruntime140_threads.dll` inclusă; `frontend/` și `models/` copiate lângă exe de `build.ps1`. PyInstaller 6.22.3 rulat prin `uv run --with` (nefixat în `pyproject`, ca să nu schimb `uv.lock`; decizie: rămâne așa, versiunea e pinuită în `build.ps1`).
+- Build real: ~7 min; `dist\TabStudio` 1,29 GB înainte de deduplicare. **`torch_cpu.dll` dublat (309 MB)**: copia din `_internal\` eliminată, worker-ul înghețat rulează la fel (import fixture de 8 s: `done`, 27 s la rece). `build.ps1` o șterge acum (după verificarea hash-ului).
+- Verificat real local: `tabstudio-worker.exe process <wav> --json-progress` → `done`; `TabStudio.exe` pornește, fereastra „TabStudio” răspunde, WebView2 pornit, `app.log` curat, închidere grațioasă (~121 MB RAM la proces).
+- Neverificat: Sandbox offline (Pasul 39), `installer.iss` (nu există ISCC; scriptul nu a fost compilat), interfața în fereastra înghețată (doar titlu/răspuns).
+- `installer.iss`: per utilizator (`PrivilegesRequired=lowest`, `{localappdata}\Programs\TabStudio`), iconiță Desktop bifată, Start menu, verificare WebView2 în registry + bootstrapper inclus dacă există în `packaging/assets/`, `lzma2/ultra64` solid, întreabă la dezinstalare dacă șterge biblioteca (implicit nu).

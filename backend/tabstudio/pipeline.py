@@ -35,6 +35,7 @@ from tabstudio.audio_io import (
     file_song_id,
     write_flac,
 )
+from tabstudio.bass_track import compute_bass_track
 from tabstudio.beats import BeatSource, build_beat_grid, load_beats_raw
 from tabstudio.cleanup import clean_notes
 from tabstudio.click import render_click
@@ -506,7 +507,7 @@ def _build_song_stage(ctx: StageContext) -> None:
     duration = float(info["duration_sec"])
     grid = build_beat_grid(load_beats_raw(song_dir), duration)
     tuning = Tuning(name=ctx.opts.tuning, midi=TUNINGS[ctx.opts.tuning])
-    groups = clean_notes(load_notes_raw(song_dir), tuning)
+    groups = clean_notes(load_notes_raw(song_dir), tuning, bass=compute_bass_track(song_dir))
     measures = assign_positions(quantize(groups, grid), tuning)
     beat_map = BeatMap(tempo_bpm_median=grid.tempo_bpm_median, beats=grid.beats)
     title = ctx.opts.title if ctx.opts.title is not None else ctx.input_path.stem

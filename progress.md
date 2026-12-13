@@ -231,3 +231,10 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Poarta: `pytest -q` 816 passed, 1 skipped (cu slow); `ruff check` + `ruff format --check` curate; frontend `typecheck`, `lint`, `vitest` (42 fișiere, 367 teste), `build` OK.
 - Neverificat: rularea pe maneaua din `D:\Downloads\...` (sandbox fără acces la `D:\Downloads`, comanda nesandboxată refuzată).
 
+
+### Calitatea notelor: octava și power chord-urile (2026-12-13) PASS, iterații: 1
+- Cauza (diagnostic cu sub-agent Sonnet pe Master of Puppets, copie temporară): sub distorsiune, stem-ul guitar e tăiat jos și Basic Pitch scrie rădăcina cu o octavă prea sus (MIDI 52: 930 de grupuri, față de 502 pe MIDI 40; poziția (4,2) = 16% din note); armonicele (19/24) fac grămezi de note; regula de armonice din `cleanup` presupunea că nota de jos e cea mai tare.
+- Constructor: sub-agent Sonnet (la cererea utilizatorului). Creat: `backend/tabstudio/bass_track.py` (chroma din `stems/bass.flac`, date pure), `tests/test_bass_track.py`. Modificat: `cleanup.py` (regula B: stive {0,7,12,19,24} → rădăcină+cvintă(+octavă) cu nume „E5”; regula A: coboară rădăcina ≤ MIDI 55 cu o octavă dacă există notă brută la −12 sau acord de pitch class cu basul; comutatoare `recover_low_root`, `collapse_power_stacks`; `clean_notes(..., *, bass=None)`), `pipeline.py` (`_build_song_stage` trece `compute_bass_track`), `tests/test_cleanup.py` (+17). `song.json` și `PIPELINE_VERSION` neschimbate.
+- Rezultat MoP (verificat de orchestrator): rădăcina 40 / 52 = 967 / 465 (înainte 502 / 930); (4,2) 16,4% → 11,4%; (6,0) 5,8% → 11,4%; power chord-uri numite 676 → 911. Fixture-urile sintetice neschimbate (distorted F1 0,7326).
+- Poarta: pytest complet 836 passed (cu slow), ruff check + format curate.
+- Rămân: ~460 de note simple pe MIDI 52 fără dovadă jos (Basic Pitch nu vede deloc fundamentala); tempo înjumătățit pe 4:00–5:00 și bare de măsură aproximative (beats.py); comparație cu un TAB real / după ureche nefăcută. Melodiile deja importate primesc reparația doar la reimport (etapele scumpe sunt în cache, durează puțin).

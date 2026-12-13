@@ -13,6 +13,7 @@ import mir_eval.transcription as mir_transcription
 import numpy as np
 import pytest
 from tabstudio.audio_io import write_flac
+from tabstudio.bass_track import BassTrack
 from tabstudio.cleanup import CleanupParams, clean_notes
 from tabstudio.song_model import TUNINGS, Tuning
 from tabstudio.transcription import RawNote, transcribe_raw
@@ -405,6 +406,158 @@ def _write_stem(path: Path, samples: np.ndarray) -> None:
     """Write a mono signal as a stereo FLAC stem, creating parent folders."""
     path.parent.mkdir(parents=True, exist_ok=True)
     write_flac(path, np.stack([samples, samples], axis=1), SR)
+
+
+# Harmonic stacks and low-root recovery
+
+
+def _bass(pitch_class: int, start: float = 0.0, end: float = 2.0, share: float = 0.5) -> BassTrack:
+    """Build a bass track whose frames in ``[start, end)`` favour ``pitch_class``."""
+    hop = 0.025
+    chroma = np.zeros((int(end / hop) + 4, 12), dtype=np.float32)
+    first = int(start / hop)
+    last = int(end / hop)
+    chroma[first:last] = (1.0 - share) / 11.0
+    chroma[first:last, pitch_class] = share
+    return BassTrack(hop_sec=hop, window_sec=0.0, chroma=chroma)
+
+
+def test_loud_octave_and_twelfth_collapse_into_a_named_power_chord() -> None:
+    raw = [_note(40, 0.3), _note(47, 0.3), _note(52, 0.9), _note(59, 0.8), _note(64, 0.7)]
+
+    group = clean_notes(raw, STANDARD)[0]
+
+    assert _midis(group.notes) == [40, 47, 52]
+    assert group.chord_name == "E5"
+    assert group.notes[2].amplitude == pytest.approx(0.9)
+
+
+def test_stack_with_twelfth_only_collapses_to_root_and_fifth() -> None:
+    raw = [_note(40, 0.4), _note(59, 0.5)]
+
+    group = clean_notes(raw, STANDARD)[0]
+
+    assert _midis(group.notes) == [40, 47]
+    assert group.chord_name == "E5"
+
+
+def test_collapse_can_be_disabled() -> None:
+    raw = [_note(40, 0.3), _note(59, 0.5)]
+
+    group = clean_notes(raw, STANDARD, CleanupParams(collapse_power_stacks=False))[0]
+
+    assert _midis(group.notes) == [40, 59]
+
+
+def test_non_stack_voicing_is_left_alone() -> None:
+    raw = [_note(40, 0.4), _note(44, 0.4), _note(47, 0.4), _note(52, 0.9)]
+
+    group = clean_notes(raw, STANDARD, bass=_bass(4))[0]
+
+    assert _midis(group.notes) == [40, 44, 47, 52]
+    assert group.chord_name is None
+
+
+def test_octave_only_stack_without_fifth_is_not_collapsed() -> None:
+    raw = [_note(40, 0.4), _note(52, 0.9)]
+
+    group = clean_notes(raw, STANDARD)[0]
+
+    assert _midis(group.notes) == [40, 52]
+
+
+def test_stack_moves_down_an_octave_when_a_quiet_low_note_exists() -> None:
+    raw = [_note(52, 0.6), _note(59, 0.5), _note(40, 0.05, duration=0.02)]
+
+    group = clean_notes(raw, STANDARD)[0]
+
+    assert _midis(group.notes) == [40, 47]
+    assert group.chord_name == "E5"
+
+
+def test_low_root_evidence_ignores_notes_far_from_the_onset() -> None:
+    raw = [_note(52, 0.6, start=1.0), _note(59, 0.5, start=1.0), _note(40, 0.2, start=0.5)]
+
+    groups = clean_notes(raw, STANDARD)
+
+    assert _midis(groups[-1].notes) == [52, 59]
+
+
+def test_stack_moves_down_when_the_bass_plays_its_pitch_class() -> None:
+    raw = [_note(52, 0.6), _note(59, 0.5), _note(64, 0.4)]
+
+    group = clean_notes(raw, STANDARD, bass=_bass(4))[0]
+
+    assert _midis(group.notes) == [40, 47, 52]
+    assert group.chord_name == "E5"
+
+
+def test_high_riff_without_low_evidence_stays_put() -> None:
+    raw = [_note(52, 0.6), _note(59, 0.5)]
+
+    assert _midis(clean_notes(raw, STANDARD)[0].notes) == [52, 59]
+    assert _midis(clean_notes(raw, STANDARD, bass=_bass(9))[0].notes) == [52, 59]
+    assert _midis(clean_notes(raw, STANDARD, bass=_bass(4, share=0.1))[0].notes) == [52, 59]
+
+
+def test_stack_above_the_root_limit_is_not_lowered() -> None:
+    solo = [_note(64, 0.6), _note(71, 0.5), _note(52, 0.5, start=0.5)]
+
+    groups = clean_notes(solo, STANDARD, bass=_bass(4))
+
+    assert _midis(groups[0].notes) == [64, 71]
+
+
+def test_stack_is_not_lowered_below_the_lowest_string() -> None:
+    raw = [_note(45, 0.6), _note(52, 0.5)]
+
+    group = clean_notes(raw, STANDARD, bass=_bass(9))[0]
+
+    assert _midis(group.notes) == [45, 52]
+
+
+def test_drop_tuning_allows_a_lower_root() -> None:
+    raw = [_note(50, 0.6), _note(57, 0.5)]
+
+    group = clean_notes(raw, DROPD, bass=_bass(2))[0]
+
+    assert _midis(group.notes) == [38, 45]
+    assert group.chord_name == "D5"
+
+
+def test_single_note_needs_low_context_to_follow_the_bass() -> None:
+    lonely = [_note(52, 0.6)]
+    riff = [_note(40, 0.5, start=0.2), _note(47, 0.5, start=0.2), _note(40, 0.5, start=0.4)]
+    riff += [_note(47, 0.5, start=0.4), _note(52, 0.6, start=0.3)]
+    bass = _bass(4)
+
+    assert _midis(clean_notes(lonely, STANDARD, bass=bass)[0].notes) == [52]
+    in_context = clean_notes(riff, STANDARD, bass=bass)
+    assert [group.notes[0].midi for group in in_context] == [40, 40, 40]
+
+
+def test_single_note_with_a_raw_low_note_moves_down_without_bass() -> None:
+    raw = [_note(52, 0.6), _note(40, 0.04)]
+
+    assert _midis(clean_notes(raw, STANDARD)[0].notes) == [40]
+
+
+def test_low_root_recovery_can_be_disabled() -> None:
+    raw = [_note(52, 0.6), _note(59, 0.5)]
+    params = CleanupParams(recover_low_root=False)
+
+    assert _midis(clean_notes(raw, STANDARD, params, bass=_bass(4))[0].notes) == [52, 59]
+
+
+def test_bass_track_reports_the_dominant_pitch_class_around_a_time() -> None:
+    track = _bass(7, start=1.0, end=2.0, share=0.6)
+
+    found = track.dominant_pitch_class(1.5)
+
+    assert found is not None
+    assert found[0] == 7
+    assert found[1] == pytest.approx(0.6, abs=0.01)
+    assert track.dominant_pitch_class(5.0) is None
 
 
 @pytest.mark.slow

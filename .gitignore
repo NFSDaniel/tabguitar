@@ -19,3 +19,4 @@ frontend/public/font/
 
 # Microsoft WebView2 standalone installer, downloaded by hand for the installer build
 packaging/assets/MicrosoftEdgeWebview2Setup.exe
+eval_data/

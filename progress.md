@@ -247,3 +247,10 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Poarta: pytest complet 875 passed (cu slow), ruff curat; frontend typecheck, lint, vitest 368, build OK. Fixture distorsionat F1 0,859 (înainte 0,7326).
 - Riscuri: o octavă reală cântată tare (ex. 40+52) pierde nota de sus; poziția preferă fret-uri mici în loc de aceeași coardă. Reimportul cere reconstruirea exe-ului/installer-ului pentru versiunea instalată.
 
+### Evaluare pe GuitarSet: pornită (2026-12-13), în curs
+- Acordul utilizatorului pentru descărcare: `annotation.zip` (39 MB) + `audio_mono-mic.zip` (657 MB) de pe Zenodo, înregistrarea 3371780 (CC BY 4.0), în `eval_data/guitarset/download/` (ignorat de git). Descărcarea a pornit seara pe PC-ul Windows; de verificat dacă e completă (657 MB).
+- Următorii pași: păstrează ~30 de fragmente variate (comp/solo, stiluri, tempo) și șterge restul; măsoară separat fiecare verigă (Basic Pitch F1 pe note, efectul `cleanup`, tempo/beat F, acuratețea coardă/fret cu note corecte, ca la Pasul 22b); compară și Tuttut (MIT) cu `fretboard.py`; trece rezultatele în `docs/evaluation.md`.
+- Idei de după măsurare: model care prezice direct coarda/tasta (TabCNN, FretNet, antrenate pe GuitarSet). Songsterr: bibliotecă umană + AI pe server, nimic de preluat direct. AutoTab: aceleași piese ca noi (Demucs + Basic Pitch) + Tuttut.
+- De verificat: licența modelului Basic Pitch (un README terț spune CC BY-NC 4.0; codul e Apache 2.0) în `THIRD_PARTY_NOTICES.md`.
+- Utilizatorul continuă de pe un MacBook: `eval_data/` nu e în git (se descarcă din nou acolo); build-ul Windows (exe/installer) nu se poate face pe Mac.
+

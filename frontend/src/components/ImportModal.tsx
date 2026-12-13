@@ -21,10 +21,11 @@ const SOURCE_LABEL: Record<GuitarSource, MessageKey> = {
   guitar: "import.source.guitar",
   "guitar+other": "import.source.guitarOther",
   melodic: "import.source.melodic",
+  mix: "import.source.mix",
 };
 
 function guitarSourceOrDefault(value: string): GuitarSource {
-  if (value === "auto" || value === "guitar" || value === "guitar+other" || value === "melodic") {
+  if (value === "auto" || value === "guitar" || value === "guitar+other" || value === "melodic" || value === "mix") {
     return value;
   }
   return "auto";

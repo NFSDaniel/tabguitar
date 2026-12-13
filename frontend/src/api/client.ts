@@ -44,7 +44,7 @@ export interface Settings {
 export type TuningId = "standard" | "eb" | "dropd";
 
 /** Concrete guitar stems that can be transcribed (and reported in `source_used`). */
-export type ConcreteGuitarSource = "guitar" | "guitar+other" | "melodic";
+export type ConcreteGuitarSource = "guitar" | "guitar+other" | "melodic" | "mix";
 
 /** Which stems feed the guitar transcription (`"auto"` chooses per song). */
 export type GuitarSource = "auto" | ConcreteGuitarSource;
@@ -99,7 +99,11 @@ function asGuitarPresence(value: unknown): GuitarPresence | null {
     return null;
   }
   const resolvedSource = source_used === undefined ? "guitar" : source_used;
-  if (resolvedSource !== "guitar" && resolvedSource !== "guitar+other" && resolvedSource !== "melodic") {
+  if (resolvedSource !== "guitar" &&
+    resolvedSource !== "guitar+other" &&
+    resolvedSource !== "melodic" &&
+    resolvedSource !== "mix"
+  ) {
     return null;
   }
   return { guitar_rms, mix_rms, ratio, weak, source_used: resolvedSource };

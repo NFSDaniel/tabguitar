@@ -229,7 +229,7 @@ TabStudio\
 |---|---|---|---|---|
 | `decode` | scumpă | fișierul utilizatorului | `audio/mix.flac`, `input.json` | sha-ul fișierului |
 | `separate` | scumpă | `mix.flac` | `stems/{guitar,vocals,bass,drums,rest}.flac`, `analysis/other.flac` | model, shifts, overlap |
-| `transcribe_raw` | scumpă | stems | `analysis/notes_raw.json` | source_used (`auto` rezolvat la `guitar` / `guitar+other` / `melodic`), pragurile Basic Pitch |
+| `transcribe_raw` | scumpă | stems | `analysis/notes_raw.json` | source_used (`auto` rezolvat la `guitar` / `guitar+other` / `melodic` / `mix`; `mix` = tot mixul `audio/mix.flac`, când chitara nu e izolată: stem-ul `guitar` și varianta `melodic` sunt ambele slabe față de mix), pragurile Basic Pitch |
 | `beats` | scumpă | `mix.flac` sau `drums.flac` | `analysis/beats.json` | beat_source |
 | `build_song` | ieftină, **rulează mereu** | notes_raw, beats | `song.json`, `song.alphatex`, `stems/click.flac` | — |
 
@@ -293,7 +293,7 @@ TabStudio\
 
 ### 4.5 Protocolul worker-ului (stdout, câte un obiect JSON pe linie)
 
-Comanda: `tabstudio process <fișier> --json-progress [--tuning standard|eb|dropd] [--guitar-source auto|guitar|guitar+other|melodic] [--beat-source mix|drums] [--title T] [--artist A]`
+Comanda: `tabstudio process <fișier> --json-progress [--tuning standard|eb|dropd] [--guitar-source auto|guitar|guitar+other|melodic|mix] [--beat-source mix|drums] [--title T] [--artist A]`
 
 ```json
 {"type":"stage","stage":"separate","state":"start"}
@@ -324,7 +324,7 @@ Comanda: `tabstudio process <fișier> --json-progress [--tuning standard|eb|drop
 | PATCH | `/api/songs/{id}` | `{title?, artist?, last_position_sec?, last_speed?}` |
 | DELETE | `/api/songs/{id}` | 204 |
 | POST | `/api/dialog/open-audio` | `{path: string \| null}` (dialog nativ pywebview) |
-| POST | `/api/import` | `{path, tuning, guitar_source, title?, artist?}` (`guitar_source` ∈ `auto\|guitar\|guitar+other\|melodic`) → `{job_id}`; 409 dacă rulează deja un job |
+| POST | `/api/import` | `{path, tuning, guitar_source, title?, artist?}` (`guitar_source` ∈ `auto\|guitar\|guitar+other\|melodic\|mix`) → `{job_id}`; 409 dacă rulează deja un job |
 | GET | `/api/jobs/{job_id}/events` | SSE: mesajele din §4.5, plus `{"type":"cancelled"}` |
 | POST | `/api/jobs/{job_id}/cancel` | 204 |
 | GET/PUT | `/api/settings` | `{latency_offset_ms, default_tuning}` |

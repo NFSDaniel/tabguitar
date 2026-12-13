@@ -32,7 +32,10 @@ WEAK_RATIO = 0.12
 
 _BLOCK_FRAMES = 1 << 16
 
-ConcreteGuitarSource = Literal["guitar", "guitar+other", "melodic"]
+REST_STEM = Path("stems") / "rest.flac"
+VOCALS_STEM = Path("stems") / "vocals.flac"
+
+ConcreteGuitarSource = Literal["guitar", "guitar+other", "melodic", "mix"]
 
 
 @dataclass(frozen=True)
@@ -120,8 +123,10 @@ def resolve_guitar_source(song_dir: Path, threshold: float = WEAK_RATIO) -> Conc
     """Choose the transcription source for ``song_dir`` based on stem-to-mix RMS ratios.
 
     Uses ``"guitar"`` when ``RMS(guitar) / RMS(mix) >= threshold``, otherwise tries
-    ``"guitar+other"`` against the same threshold, and falls back to ``"melodic"``
-    (guitar + rest + vocals) when neither passes.
+    ``"guitar+other"`` against the same threshold, then ``"melodic"`` (guitar + rest +
+    vocals). When even that is weak relative to the mix, the energy sits elsewhere (for
+    example a solo guitar that Demucs put into the bass stem), so the full mix is used
+    (``"mix"``). Missing rest or vocals stems keep the ``"melodic"`` fallback.
     """
     mix_rms = file_rms(song_dir / MIX)
     if mix_rms <= 0.0:
@@ -132,7 +137,12 @@ def resolve_guitar_source(song_dir: Path, threshold: float = WEAK_RATIO) -> Conc
     guitar_other_rms = sum_rms((song_dir / GUITAR_STEM, song_dir / OTHER_STEM))
     if guitar_other_rms / mix_rms >= threshold:
         return "guitar+other"
-    return "melodic"
+    melodic_paths = (song_dir / GUITAR_STEM, song_dir / REST_STEM, song_dir / VOCALS_STEM)
+    if not all(path.is_file() for path in melodic_paths):
+        return "melodic"
+    if sum_rms(melodic_paths) / mix_rms >= threshold:
+        return "melodic"
+    return "mix"
 
 
 def write_guitar_presence(song_dir: Path, *, source_used: str = "guitar") -> GuitarPresence:

@@ -5,7 +5,7 @@
 ## Stare curentă
 
 - **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Rămân doar lucruri care cer utilizatorul (B, installer, 39, 42).
-- **Ultimul commit:** fallback automat al sursei de transcriere (`auto` / `melodic`). Nimic împins pe GitHub.
+- **Ultimul commit:** chitară solo: sursa `mix`, grilă de tempo constant fără tobe, curățarea notelor-fantomă. Nimic împins pe GitHub.
 - **Notă:** testul pe maneaua din `D:\Downloads\...` nu a putut fi rulat din sandbox (accesul în afara workspace-ului necesită rulare nesandboxată, refuzată de utilizator).
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
@@ -239,3 +239,11 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Poarta: pytest complet 836 passed (cu slow), ruff check + format curate.
 - Reconstruit (2026-12-13): `dist\TabStudio` 996 MB, installer 601 MB; worker-ul înghețat pe un fragment de 20 s din MoP (date temporare): poziția cea mai frecventă (6,0), `source_used: guitar`.
 - Rămân: ~460 de note simple pe MIDI 52 fără dovadă jos (Basic Pitch nu vede deloc fundamentala); tempo înjumătățit pe 4:00–5:00 și bare de măsură aproximative (beats.py); comparație cu un TAB real / după ureche nefăcută. Melodiile deja importate primesc reparația doar la reimport (etapele scumpe sunt în cache, durează puțin).
+
+### Chitară solo: sursa `mix`, grilă fără tobe, curățare (2026-12-13) PASS, iterații: 1
+- Test al utilizatorului: înregistrare cu telefonul, o chitară (E liber ×4, fret 3 ×4, fret 5 ×4, power chord 5+7 ×4). TAB-ul ieșea cu note inventate pe corzile subțiri și 5 măsuri. Cauze: Demucs a pus chitara în stem-ul `bass` (`melodic` citea liniște), beat_this a dat 19 bătăi neregulate în 48 s, fantome de octavă/blip-uri nefiltrate.
+- Constructor: sub-agent Sonnet (la cererea utilizatorului). `guitar_presence`/`transcription`: sursa concretă nouă `mix` (din `auto` când și `melodic` e slab; aditiv, `plan.md` §4 actualizat; frontend: tip, mesaj, opțiune în Import). `beats.py`: `is_grid_plausible`, `constant_tempo_beats`, `plausible_beats` (folosite în `_build_song_stage`; `beats.json` neschimbat). `quantize.py`: grupuri > 0,09 s distanță nu se mai unesc. `cleanup.py`: fragmente, blip-uri, vecini de semiton, fantome +12/+19/+24 (și când sunt mai tari), unirea strum-urilor în power chord; toate cu comutatoare în `CleanupParams`.
+- Rezultat pe înregistrare (verificat de orchestrator, date temporare): `source_used: mix`, 15 măsuri; E0 ~5×, E3 ~5×, La ca A0 ×4 (aceeași notă), acordurile ies ca A0+D2 (aceleași note, altă poziție) și uneori despărțite; rămâne puțin zgomot la 2–3 s, 23–29 s.
+- Poarta: pytest complet 875 passed (cu slow), ruff curat; frontend typecheck, lint, vitest 368, build OK. Fixture distorsionat F1 0,859 (înainte 0,7326).
+- Riscuri: o octavă reală cântată tare (ex. 40+52) pierde nota de sus; poziția preferă fret-uri mici în loc de aceeași coardă. Reimportul cere reconstruirea exe-ului/installer-ului pentru versiunea instalată.
+

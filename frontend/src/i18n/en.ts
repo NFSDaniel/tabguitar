@@ -21,6 +21,7 @@ export const en = {
   "tab.retry": "Try again",
   "tab.weakGuitar": "No clear guitar found. The TAB is a rough guess from other instruments; playback and rhythm are reliable.",
   "tab.weakGuitar.guitarOther": "No clear guitar found. TAB arranged from guitar and other instruments.",
+  "tab.weakGuitar.mix": "Guitar not isolated; notes read from the full mix.",
   "tab.weakGuitar.melodic": "No clear guitar found. TAB arranged from vocals and other instruments.",
 
   "player.loading": "Loading the audio…",
@@ -70,6 +71,7 @@ export const en = {
   "import.source.guitar": "Guitar track only",
   "import.source.guitarOther": "Guitar and other tracks",
   "import.source.melodic": "Melodic mix (guitar, vocals, other)",
+  "import.source.mix": "Full mix (solo or unseparated guitar)",
   "import.start": "Start import",
   "import.starting": "Starting the import…",
   "import.overall": "{percent}% done",

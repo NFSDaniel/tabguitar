@@ -385,3 +385,34 @@ def _f1(
         offset_ratio=None,
     )
     return f1, recall
+
+
+def test_mix_source_transcribes_the_full_mix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    song = _make_song(tmp_path, guitar=np.full(SR // 4, 0.01, dtype=np.float32))
+    _write_stem(song / "audio" / "mix.flac", np.full(SR // 4, 0.4, dtype=np.float32))
+    record: dict[str, Any] = {}
+    _install_fake_predict(monkeypatch, [], record=record)
+
+    transcribe_raw(song, guitar_source="mix")
+
+    assert np.allclose(record["wav_samples"], 0.4, atol=1e-3)
+    assert load_notes_raw_source(song) == "mix"
+
+
+def test_auto_picks_the_full_mix_when_the_energy_sits_outside_the_guitar_stems(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    song = _make_song(tmp_path, guitar=np.full(SR // 4, 0.01, dtype=np.float32))
+    _write_stem(song / "audio" / "mix.flac", np.full(SR // 4, 0.5, dtype=np.float32))
+    _write_stem(song / "analysis" / "other.flac", np.full(SR // 4, 0.01, dtype=np.float32))
+    _write_stem(song / "stems" / "rest.flac", np.full(SR // 4, 0.001, dtype=np.float32))
+    _write_stem(song / "stems" / "vocals.flac", np.full(SR // 4, 0.001, dtype=np.float32))
+    record: dict[str, Any] = {}
+    _install_fake_predict(monkeypatch, [], record=record)
+
+    transcribe_raw(song, guitar_source="auto")
+
+    assert load_notes_raw_source(song) == "mix"
+    assert np.allclose(record["wav_samples"], 0.5, atol=1e-3)

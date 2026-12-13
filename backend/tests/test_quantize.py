@@ -278,3 +278,33 @@ def test_louder_named_group_decides_the_chord_name() -> None:
     (event,) = [e for e in quantize([quiet, loud], _grid(8))[0].events if e.notes]
 
     assert event.chord_name == "E5"
+
+
+def test_separate_onsets_on_one_sixteenth_are_not_merged_into_a_chord() -> None:
+    # At 90 BPM a sixteenth lasts 167 ms: onsets 120 ms apart round to the same sixteenth.
+    grid = _grid(16, step=60.0 / 90.0)
+    groups = [_single(0.0, 40), _single(0.12, 43)]
+
+    measures = quantize(groups, grid)
+
+    events = [event for event in measures[0].events if event.notes]
+    assert [[note.midi for note in event.notes] for event in events] == [[40], [43]]
+    assert [event.pos16 for event in events] == [0, 1]
+
+
+def test_onsets_closer_than_the_separation_limit_still_merge() -> None:
+    measures = quantize([_single(0.0, 40), _single(0.05, 43)], _grid(16, step=60.0 / 90.0))
+
+    events = [event for event in measures[0].events if event.notes]
+    assert len(events) == 1
+    assert [note.midi for note in events[0].notes] == [40, 43]
+
+
+def test_separate_onsets_shift_at_most_one_sixteenth_from_their_natural_position() -> None:
+    step = 60.0 / 60.0  # 250 ms sixteenths
+    groups = [_single(0.0, 40), _single(0.1, 41), _single(0.2, 42)]
+
+    measures = quantize(groups, _grid(16, step=step))
+
+    positions = [event.pos16 for event in measures[0].events if event.notes]
+    assert positions == [0, 1, 2]  # natural positions are 0, 0 and 1

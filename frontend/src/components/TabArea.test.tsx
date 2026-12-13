@@ -78,6 +78,12 @@ describe("TabArea weak-guitar notice", () => {
     expect(await screen.findByText(en["tab.weakGuitar.melodic"])).toBeTruthy();
   });
 
+  it("shows the full-mix notice when source_used is mix", async () => {
+    const { client } = clientWith("s3d", presence(true, "mix"));
+    render(<TabArea songId="s3d" playback={null} onSeek={vi.fn()} client={client} />);
+    expect(await screen.findByText(en["tab.weakGuitar.mix"])).toBeTruthy();
+  });
+
   it("shows nothing when the guitar is clear", async () => {
     const { client, fetchFn } = clientWith("s4", presence(false));
     render(<TabArea songId="s4" playback={null} onSeek={vi.fn()} client={client} />);

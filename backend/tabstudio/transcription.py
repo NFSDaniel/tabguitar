@@ -23,7 +23,7 @@ from tabstudio.guitar_presence import ConcreteGuitarSource, resolve_guitar_sourc
 from tabstudio.models import basic_pitch_model_path
 from tabstudio.stages import StageStore
 
-GuitarSource = Literal["auto", "guitar", "guitar+other", "melodic"]
+GuitarSource = Literal["auto", "guitar", "guitar+other", "melodic", "mix"]
 
 ONSET_THRESHOLD = 0.3
 FRAME_THRESHOLD = 0.2
@@ -37,6 +37,7 @@ _GUITAR_STEM = Path("stems") / "guitar.flac"
 _OTHER_STEM = Path("analysis") / "other.flac"
 _REST_STEM = Path("stems") / "rest.flac"
 _VOCALS_STEM = Path("stems") / "vocals.flac"
+_MIX = Path("audio") / "mix.flac"
 _NOTES_RAW = Path("analysis") / "notes_raw.json"
 _TEMP_WAV = "transcribe_tmp.wav"
 
@@ -56,7 +57,7 @@ def transcribe_raw(song_dir: Path, *, guitar_source: GuitarSource) -> list[RawNo
 
     With ``"auto"`` the source is chosen via ``resolve_guitar_source``; ``"guitar+other"``
     adds ``analysis/other.flac`` and ``"melodic"`` adds ``stems/rest.flac`` and
-    ``stems/vocals.flac``. The resolved source is recorded in ``analysis/notes_raw.json``.
+    ``stems/vocals.flac``; ``"mix"`` transcribes the full ``audio/mix.flac``. The resolved source is recorded in ``analysis/notes_raw.json``.
     The notes are sorted by (start, midi, end), written atomically to
     ``analysis/notes_raw.json`` and returned. The temporary WAV is removed on success
     and on failure.
@@ -151,6 +152,9 @@ def load_notes_raw_source(song_dir: Path) -> ConcreteGuitarSource | None:
 
 def _load_mono_mix(song: Path, guitar_source: ConcreteGuitarSource) -> tuple[np.ndarray, int]:
     """Return the mono signal to transcribe and its sample rate."""
+    if guitar_source == "mix":
+        full_mix, sample_rate = read_audio(song / _MIX)
+        return full_mix.mean(axis=1).astype(np.float32), sample_rate
     guitar, sample_rate = read_audio(song / _GUITAR_STEM)
     extra_paths: tuple[Path, ...] = ()
     if guitar_source == "guitar+other":

@@ -14,6 +14,8 @@ from tabstudio.guitar_presence import (
     MIX,
     OTHER_STEM,
     OUTPUT,
+    REST_STEM,
+    VOCALS_STEM,
     WEAK_RATIO,
     file_rms,
     measure,
@@ -113,3 +115,30 @@ def test_resolve_guitar_source_chooses_by_threshold(tmp_path: Path) -> None:
 
     silent = _song(tmp_path / "silent", guitar_amp=0.0, mix_amp=0.0, other_amp=0.0)
     assert resolve_guitar_source(silent) == "melodic"
+
+
+def _melodic_song(tmp_path: Path, *, guitar: float, rest: float, vocals: float, mix: float) -> Path:
+    song_dir = _song(tmp_path, guitar_amp=guitar, mix_amp=mix, other_amp=0.0)
+    write_flac(song_dir / REST_STEM, _sine(rest), CANONICAL_SR)
+    write_flac(song_dir / VOCALS_STEM, _sine(vocals), CANONICAL_SR)
+    return song_dir
+
+
+def test_resolve_uses_the_full_mix_when_guitar_and_melodic_stems_are_both_weak(
+    tmp_path: Path,
+) -> None:
+    song = _melodic_song(tmp_path, guitar=0.01, rest=0.001, vocals=0.001, mix=1.0)
+
+    assert resolve_guitar_source(song) == "mix"
+
+
+def test_resolve_keeps_melodic_when_vocals_and_rest_are_strong(tmp_path: Path) -> None:
+    song = _melodic_song(tmp_path, guitar=0.01, rest=0.2, vocals=0.3, mix=1.0)
+
+    assert resolve_guitar_source(song) == "melodic"
+
+
+def test_resolve_keeps_melodic_when_the_melodic_stems_are_missing(tmp_path: Path) -> None:
+    song = _song(tmp_path, guitar_amp=0.01, mix_amp=1.0, other_amp=0.0)
+
+    assert resolve_guitar_source(song) == "melodic"

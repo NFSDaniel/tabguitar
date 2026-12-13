@@ -19,6 +19,7 @@ from tabstudio.song_model import ALLOWED_DUR16
 
 __all__ = ["QEvent", "QMeasure", "QNote", "quantize"]
 
+SEPARATE_ONSET_SEC = 0.09
 _SIXTEENTHS_PER_BEAT = 4
 _MAX_NOTES_PER_EVENT = 6
 _DURATIONS_DESC: tuple[int, ...] = tuple(sorted(ALLOWED_DUR16, reverse=True))
@@ -71,12 +72,25 @@ def quantize(groups: Sequence[NoteGroup], grid: BeatGrid) -> list[QMeasure]:
     total16 = measure_count * bar16
 
     buckets: dict[int, list[NoteGroup]] = {}
+    last_pos: int | None = None
+    last_time = 0.0
     for group in sorted(groups, key=lambda item: item.t):
         if not group.notes:
             continue
         pos = _grid_pos16(group.t, times)
+        if (
+            last_pos is not None
+            and pos <= last_pos
+            and last_pos + 1 - pos <= 1
+            and group.t - last_time > SEPARATE_ONSET_SEC
+            and last_pos + 1 < total16
+        ):
+            # Clearly separate onsets must not become one chord: move to the next sixteenth.
+            pos = last_pos + 1
         if 0 <= pos < total16:
             buckets.setdefault(pos, []).append(group)
+            last_pos = pos
+            last_time = group.t
 
     onsets: list[_Onset] = []
     for pos in sorted(buckets):

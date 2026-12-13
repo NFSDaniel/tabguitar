@@ -19,8 +19,11 @@ from tabstudio.beats import (
     BeatGrid,
     RawBeats,
     build_beat_grid,
+    constant_tempo_beats,
     detect_beats,
+    is_grid_plausible,
     load_beats_raw,
+    plausible_beats,
 )
 from tabstudio.models import ModelMissingError
 from tests.support.synth import render
@@ -515,3 +518,88 @@ def test_downbeat_tolerance_uses_mean_of_neighbouring_intervals(
     # anchor 5 accepted -> 3 beats before measure 0 (anchor 7 would give only 1)
     assert grid.beats_per_bar == 4
     assert [b.extrapolated for b in grid.beats[:4]] == [True, True, True, False]
+
+
+# Grid plausibility and the constant-tempo fallback
+
+
+def test_regular_grid_is_plausible() -> None:
+    raw = RawBeats(beats=_regular(100, 0.5), downbeats=())
+
+    assert is_grid_plausible(raw, 50.0, onsets=[1.0, 20.0, 49.0])
+
+
+def test_sparse_irregular_grid_is_not_plausible() -> None:
+    intervals = [1.0, 4.0, 1.5, 2.0, 3.5, 1.2, 2.5, 1.0, 3.0, 2.0]
+    times = tuple(float(sum(intervals[:k])) for k in range(len(intervals) + 1))
+
+    assert not is_grid_plausible(RawBeats(beats=times, downbeats=()), 48.0)
+
+
+def test_slow_grid_with_a_median_interval_over_1_2_seconds_is_not_plausible() -> None:
+    assert not is_grid_plausible(RawBeats(beats=_regular(40, 1.3), downbeats=()), 52.0)
+
+
+def test_grid_with_few_beats_per_second_of_audio_is_not_plausible() -> None:
+    assert not is_grid_plausible(RawBeats(beats=_regular(10, 0.5), downbeats=()), 60.0)
+
+
+def test_irregular_intervals_make_a_grid_implausible() -> None:
+    steps = [0.5, 0.5, 1.0, 0.5, 0.25, 0.5, 1.0, 0.25] * 6
+    times = tuple(float(sum(steps[:k])) for k in range(len(steps) + 1))
+
+    assert not is_grid_plausible(RawBeats(beats=times, downbeats=()), times[-1])
+
+
+def test_onsets_outside_the_beat_span_make_a_grid_implausible() -> None:
+    raw = RawBeats(beats=_regular(40, 0.5, start=30.0), downbeats=())
+
+    assert not is_grid_plausible(raw, 60.0, onsets=[1.0, 5.0, 10.0, 31.0])
+
+
+def test_too_few_beats_are_not_plausible() -> None:
+    assert not is_grid_plausible(RawBeats(beats=(1.0, 1.5), downbeats=()), 3.0)
+
+
+def test_constant_tempo_beats_follow_the_onsets() -> None:
+    period = 0.75
+    onsets = [2.0 + k * period for k in range(12)]
+
+    raw = constant_tempo_beats(onsets, 20.0)
+
+    steps = np.diff(raw.beats)
+    assert np.allclose(steps, steps[0])
+    assert 60.0 <= 60.0 / steps[0] <= 120.0
+    assert raw.beats[0] <= onsets[0] + 0.1
+    assert onsets[0] - raw.beats[0] < 0.5 * steps[0] + 1e-6
+    assert raw.beats[-1] <= 20.0
+    assert raw.downbeats == raw.beats[::4]
+
+
+def test_constant_tempo_beats_without_onsets_use_the_default_tempo() -> None:
+    raw = constant_tempo_beats([], 10.0)
+
+    assert 60.0 / (raw.beats[1] - raw.beats[0]) == pytest.approx(90.0)
+    assert raw.beats[0] == pytest.approx(0.0)
+
+
+def test_constant_tempo_beats_reject_a_non_positive_duration() -> None:
+    with pytest.raises(ValueError, match="duration"):
+        constant_tempo_beats([1.0], 0.0)
+
+
+def test_fallback_grid_builds_a_valid_beat_grid_for_free_tempo_notes() -> None:
+    onsets = [0.9, 1.95, 3.57, 5.69, 7.76, 9.97, 11.65, 13.29, 14.77, 17.1, 19.0, 20.9]
+    bad = RawBeats(beats=(1.0, 3.0, 5.0, 9.0), downbeats=())
+
+    grid = build_beat_grid(plausible_beats(bad, 48.0, onsets), 48.0)
+
+    assert grid.beats_per_bar == 4
+    assert len(grid.beats) % 4 == 0
+    assert grid.beats[-1].t >= 47.0 - 1.0
+
+
+def test_plausible_beats_returns_a_good_grid_unchanged() -> None:
+    raw = RawBeats(beats=_regular(100, 0.5), downbeats=_regular(25, 2.0))
+
+    assert plausible_beats(raw, 50.0, [1.0, 2.0]) is raw

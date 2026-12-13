@@ -204,7 +204,9 @@ def test_octave_ghost_under_louder_note_is_removed() -> None:
 
 
 def test_ghost_exactly_at_ratio_is_kept() -> None:
-    groups = clean_notes([_note(52, 0.8), _note(64, 0.4)], STANDARD)
+    groups = clean_notes(
+        [_note(52, 0.8), _note(64, 0.4)], STANDARD, CleanupParams(drop_octave_ghosts=False)
+    )
 
     assert _midis(groups[0].notes) == [52, 64]
 
@@ -217,13 +219,17 @@ def test_harmonic_intervals_remove_quiet_ghosts(interval: int) -> None:
 
 
 def test_real_octave_of_comparable_amplitude_is_kept() -> None:
-    groups = clean_notes([_note(52, 0.75), _note(64, 0.7)], STANDARD)
+    groups = clean_notes(
+        [_note(52, 0.75), _note(64, 0.7)], STANDARD, CleanupParams(drop_octave_ghosts=False)
+    )
 
     assert _midis(groups[0].notes) == [52, 64]
 
 
 def test_weaker_lower_note_does_not_remove_stronger_lower_note() -> None:
-    groups = clean_notes([_note(52, 0.3), _note(64, 0.9)], STANDARD)
+    groups = clean_notes(
+        [_note(52, 0.3), _note(64, 0.9)], STANDARD, CleanupParams(drop_octave_ghosts=False)
+    )
 
     assert _midis(groups[0].notes) == [52, 64]
 
@@ -268,7 +274,7 @@ def test_cap_keeps_the_strongest_notes_in_midi_order() -> None:
     amplitudes = [0.5, 0.6, 0.7, 0.8, 0.9, 0.85, 0.75, 0.65]
     raw = [_note(40 + i, amp) for i, amp in enumerate(amplitudes)]
 
-    groups = clean_notes(raw, STANDARD)
+    groups = clean_notes(raw, STANDARD, CleanupParams(drop_semitone_neighbours=False))
 
     assert _midis(groups[0].notes) == [42, 43, 44, 45, 46, 47]
 
@@ -306,7 +312,7 @@ def test_min_amplitude_parameter_is_applied() -> None:
 
 
 def test_empty_harmonic_intervals_keep_ghosts() -> None:
-    params = CleanupParams(harmonic_intervals=())
+    params = CleanupParams(harmonic_intervals=(), drop_octave_ghosts=False)
 
     groups = clean_notes([_note(52, 0.8), _note(64, 0.3)], STANDARD, params)
 
@@ -461,7 +467,7 @@ def test_non_stack_voicing_is_left_alone() -> None:
 def test_octave_only_stack_without_fifth_is_not_collapsed() -> None:
     raw = [_note(40, 0.4), _note(52, 0.9)]
 
-    group = clean_notes(raw, STANDARD)[0]
+    group = clean_notes(raw, STANDARD, CleanupParams(drop_octave_ghosts=False))[0]
 
     assert _midis(group.notes) == [40, 52]
 
@@ -588,3 +594,144 @@ def test_real_model_octave_ghosts_are_removed(
     survivors = [(g.start, g.midi) for g in ghosts if (g.start, g.midi) in surviving]
 
     assert not survivors, f"octave ghosts survived cleanup: {survivors}"
+
+
+# Junk filters: fragments, blips, octave ghosts
+
+
+def test_register_filter_drops_notes_below_the_lowest_string_and_above_the_top() -> None:
+    raw = [_note(31), _note(22), _note(40, start=1.0), _note(86, start=2.0), _note(87, start=3.0)]
+
+    assert [midi for g in clean_notes(raw, STANDARD) for midi in _midis(g.notes)] == [40, 86]
+
+
+def test_louder_octave_ghost_at_the_same_onset_is_dropped() -> None:
+    groups = clean_notes([_note(40, 0.5), _note(52, 0.9)], STANDARD)
+
+    assert _midis(groups[0].notes) == [40]
+
+
+def test_octave_ghost_with_slightly_different_onset_is_dropped() -> None:
+    groups = clean_notes([_note(43, 0.6, start=1.0), _note(55, 0.7, start=1.04)], STANDARD)
+
+    assert len(groups) == 1
+    assert _midis(groups[0].notes) == [43]
+
+
+def test_octave_ghost_far_from_the_onset_is_kept_when_the_root_is_gone() -> None:
+    raw = [_note(43, 0.6, start=1.0, duration=0.3), _note(55, 0.7, start=2.0)]
+
+    assert [midi for g in clean_notes(raw, STANDARD) for midi in _midis(g.notes)] == [43, 55]
+
+
+def test_power_chord_with_octave_is_not_treated_as_a_ghost() -> None:
+    groups = clean_notes([_note(45, 0.7), _note(52, 0.7), _note(57, 0.6)], STANDARD)
+
+    assert _midis(groups[0].notes) == [45, 52, 57]
+    assert groups[0].chord_name == "A5"
+
+
+def test_quiet_twelfth_over_a_single_note_is_dropped_but_a_loud_one_is_a_stack() -> None:
+    quiet = clean_notes([_note(40, 0.8), _note(59, 0.4)], STANDARD)
+    loud = clean_notes([_note(40, 0.4), _note(59, 0.5)], STANDARD)
+
+    assert _midis(quiet[0].notes) == [40]
+    assert _midis(loud[0].notes) == [40, 47]
+
+
+def test_quiet_octave_starting_while_the_root_rings_is_dropped() -> None:
+    raw = [_note(45, 0.6, start=1.0, duration=1.5), _note(57, 0.3, start=1.3, duration=0.4)]
+
+    groups = clean_notes(raw, STANDARD)
+
+    assert [_midis(g.notes) for g in groups] == [[45]]
+
+
+def test_loud_octave_after_the_root_is_kept_as_a_real_note() -> None:
+    raw = [_note(45, 0.6, start=1.0, duration=1.5), _note(57, 0.7, start=1.3, duration=0.4)]
+
+    assert [midi for g in clean_notes(raw, STANDARD) for midi in _midis(g.notes)] == [45, 57]
+
+
+def test_ghost_rule_can_be_disabled() -> None:
+    groups = clean_notes(
+        [_note(40, 0.5), _note(52, 0.9)], STANDARD, CleanupParams(drop_octave_ghosts=False)
+    )
+
+    assert _midis(groups[0].notes) == [40, 52]
+
+
+def test_short_weak_isolated_blip_is_dropped() -> None:
+    raw = [_note(40, 0.7, start=0.0), _note(76, 0.3, start=1.0, duration=0.07)]
+
+    assert [_midis(g.notes) for g in clean_notes(raw, STANDARD)] == [[40]]
+
+
+def test_short_weak_note_that_recurs_is_a_tremolo_and_stays() -> None:
+    raw = [_note(52, 0.3, start=0.1 * i, duration=0.07) for i in range(4)]
+
+    assert len(clean_notes(raw, STANDARD)) == 4
+
+
+def test_short_but_loud_note_is_not_a_blip() -> None:
+    assert len(clean_notes([_note(76, 0.6, duration=0.07)], STANDARD)) == 1
+
+
+def test_blip_rule_can_be_disabled() -> None:
+    params = CleanupParams(drop_blips=False)
+
+    assert len(clean_notes([_note(76, 0.3, duration=0.07)], STANDARD, params)) == 1
+
+
+def test_short_fragment_before_a_longer_note_of_the_same_pitch_is_merged_into_it() -> None:
+    raw = [
+        _note(45, 0.3, start=1.0, duration=0.07),
+        _note(45, 0.5, start=1.06, duration=1.2),
+    ]
+
+    groups = clean_notes(raw, STANDARD)
+
+    assert len(groups) == 1
+    note = groups[0].notes[0]
+    assert (note.start, note.end) == pytest.approx((1.0, 2.26))
+    assert note.amplitude == pytest.approx(0.5)
+
+
+def test_far_fragment_only_disappears_and_the_long_note_keeps_its_onset() -> None:
+    raw = [
+        _note(45, 0.3, start=1.0, duration=0.07),
+        _note(45, 0.5, start=1.15, duration=1.2),
+    ]
+
+    groups = clean_notes(raw, STANDARD)
+
+    assert [group.t for group in groups] == pytest.approx([1.15])
+
+
+def test_semitone_side_lobe_of_a_louder_simultaneous_note_is_dropped() -> None:
+    groups = clean_notes([_note(45, 0.8), _note(46, 0.5)], STANDARD)
+
+    assert _midis(groups[0].notes) == [45]
+
+
+def test_far_high_partial_at_the_onset_of_a_louder_note_is_dropped() -> None:
+    groups = clean_notes([_note(40, 0.8), _note(74, 0.5), _note(78, 0.45)], STANDARD)
+
+    assert _midis(groups[0].notes) == [40]
+
+
+def test_octave_that_arrives_just_before_its_louder_root_is_dropped() -> None:
+    raw = [_note(57, 0.3, start=0.9, duration=0.4), _note(45, 0.8, start=1.0)]
+
+    assert [_midis(g.notes) for g in clean_notes(raw, STANDARD)] == [[45]]
+
+
+def test_fragment_rule_can_be_disabled() -> None:
+    raw = [
+        _note(45, 0.3, start=1.0, duration=0.07),
+        _note(45, 0.5, start=1.06, duration=1.2),
+    ]
+
+    groups = clean_notes(raw, STANDARD, CleanupParams(drop_fragments=False, drop_blips=False))
+
+    assert len(groups) == 2

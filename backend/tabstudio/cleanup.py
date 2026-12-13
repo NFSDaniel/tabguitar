@@ -29,6 +29,25 @@ these rules in this order:
 8. Cap: keep at most ``max_notes_per_group`` notes, the strongest first (ties go to
    the lower MIDI pitch), and list the kept notes by MIDI ascending.
 
+After rule 5 two neighbouring groups that a slow strum split (within ``strum_window_sec``)
+are joined when together they form a power-chord stack (``merge_strums``).
+
+Before grouping (after rules 1 and 2) three more pure filters remove transcription junk:
+
+* Fragments: a short note whose pitch is repeated by a longer note starting within
+  ``fragment_window_sec`` is an onset split in two and is merged into it.
+* Blips: a short, weak note is dropped unless the same pitch recurs at least
+  ``blip_min_repeats`` times within ``blip_support_sec`` (a tremolo is real, a one-off is noise).
+* Semitone neighbours: a note one semitone from a louder note that starts with it, within
+  ``semitone_window_sec``, is a spectral side lobe and is dropped.
+* Octave ghosts: a note one of ``ghost_intervals`` above another note is dropped when it
+  starts within ``ghost_onset_window_sec`` of it, however loud it is, unless the lower
+  note also has a fifth or twelfth (a power-chord stack, which rules 5 to 7 handle); a
+  twelfth is only dropped when clearly quieter than its root. A quieter
+  note more than ``ghost_far_semitones`` above a note that starts with it (a high attack
+  partial) is dropped too, and so is a quiet octave that starts while the lower note
+  still rings, within ``ghost_ring_sec``, or arrives up to ``ghost_near_sec`` before it.
+
 Empty groups are dropped and the result is sorted by group time.
 """
 
@@ -44,6 +63,7 @@ from tabstudio.transcription import RawNote
 
 _EPSILON = 1e-9
 _FIFTH_INTERVAL = 7
+_TWELFTH_INTERVAL = 19
 _FOLD = {19: 7, 24: 12}
 _SHARP_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
@@ -70,6 +90,29 @@ class CleanupParams:
     bass_single_min_share: float = 0.2
     low_context_sec: float = 1.0
     low_context_min_groups: int = 2
+    merge_strums: bool = True
+    strum_window_sec: float = 0.2
+    drop_fragments: bool = True
+    fragment_max_duration_sec: float = 0.2
+    fragment_window_sec: float = 0.2
+    fragment_min_length_ratio: float = 4.0
+    fragment_attack_sec: float = 0.1
+    drop_blips: bool = True
+    blip_max_duration_sec: float = 0.15
+    blip_max_amplitude: float = 0.4
+    blip_support_sec: float = 0.35
+    blip_min_repeats: int = 2
+    drop_semitone_neighbours: bool = True
+    semitone_window_sec: float = 0.06
+    drop_octave_ghosts: bool = True
+    ghost_intervals: tuple[int, ...] = (12, 19, 24)
+    ghost_onset_window_sec: float = 0.06
+    ghost_twelfth_amplitude_ratio: float = 0.6
+    ghost_far_semitones: int = 24
+    ghost_near_sec: float = 0.25
+    ghost_ring_sec: float = 2.0
+    ghost_ring_max_amplitude: float = 0.5
+    ghost_ring_amplitude_ratio: float = 0.9
 
 
 @dataclass(frozen=True)
@@ -93,8 +136,17 @@ def clean_notes(
     ``bass`` is optional pitch-class evidence from the bass stem used by rule 5.
     """
     registered = _filter_register(raw, tuning, params)
+    quality = _filter_quality(registered, params)
+    if params.drop_fragments:
+        quality = _drop_fragments(quality, params)
+    if params.drop_blips:
+        quality = _drop_blips(quality, params)
+    if params.drop_semitone_neighbours:
+        quality = _drop_semitone_neighbours(quality, params)
+    if params.drop_octave_ghosts:
+        quality = _drop_octave_ghosts(quality, params)
     pending: list[tuple[float, list[RawNote]]] = []
-    for group in _group_by_onset(_filter_quality(registered, params), params.group_window_sec):
+    for group in _group_by_onset(quality, params.group_window_sec):
         kept = _remove_false_harmonics(group, params)
         if kept:
             pending.append((group[0].start, kept))
@@ -103,6 +155,8 @@ def clean_notes(
             registered, params.low_root_onset_window_sec, params.low_root_min_amplitude
         )
         pending = _recover_low_roots(pending, min(tuning.midi), lows, bass, params)
+    if params.merge_strums:
+        pending = _merge_strums(pending, params)
     groups: list[NoteGroup] = []
     for onset, kept in pending:
         if params.collapse_power_stacks:
@@ -130,6 +184,127 @@ def _filter_quality(notes: list[RawNote], params: CleanupParams) -> list[RawNote
         if note.end - note.start >= params.min_duration_sec - _EPSILON
         and note.amplitude >= params.min_amplitude - _EPSILON
     ]
+
+
+def _drop_fragments(notes: list[RawNote], params: CleanupParams) -> list[RawNote]:
+    """Merge short notes into the longer note of the same pitch that they are the start of.
+
+    A fragment up to ``fragment_attack_sec`` before the long note lends it its earlier
+    onset; a farther one is only dropped. The louder amplitude is always kept.
+    """
+    result = list(notes)
+    dropped: set[int] = set()
+    for index, note in enumerate(notes):
+        length = note.end - note.start
+        if length >= params.fragment_max_duration_sec - _EPSILON:
+            continue
+        for other_index, other in enumerate(notes):
+            if (
+                other_index == index
+                or other_index in dropped
+                or other.midi != note.midi
+                or not -0.05 <= other.start - note.start <= params.fragment_window_sec + _EPSILON
+                or other.end - other.start < params.fragment_min_length_ratio * length - _EPSILON
+            ):
+                continue
+            near = other.start - note.start <= params.fragment_attack_sec + _EPSILON
+            result[other_index] = RawNote(
+                start=min(note.start, other.start) if near else other.start,
+                end=max(note.end, other.end),
+                midi=note.midi,
+                amplitude=max(note.amplitude, other.amplitude),
+            )
+            dropped.add(index)
+            break
+    return [note for index, note in enumerate(result) if index not in dropped]
+
+
+def _drop_blips(notes: list[RawNote], params: CleanupParams) -> list[RawNote]:
+    """Drop short, weak notes whose pitch does not recur nearby (tremolo notes recur)."""
+    kept: list[RawNote] = []
+    for note in notes:
+        length = note.end - note.start
+        is_blip = (
+            length < params.blip_max_duration_sec - _EPSILON
+            and note.amplitude < params.blip_max_amplitude - _EPSILON
+        )
+        repeats = sum(
+            1
+            for other in notes
+            if other is not note
+            and other.midi == note.midi
+            and abs(other.start - note.start) <= params.blip_support_sec + _EPSILON
+        )
+        if is_blip and repeats < params.blip_min_repeats:
+            continue
+        kept.append(note)
+    return kept
+
+
+def _drop_semitone_neighbours(notes: list[RawNote], params: CleanupParams) -> list[RawNote]:
+    """Drop a note one semitone from a louder note that starts with it (a spectral side lobe)."""
+    return [
+        note
+        for note in notes
+        if not any(
+            other is not note
+            and abs(other.midi - note.midi) == 1
+            and abs(other.start - note.start) <= params.semitone_window_sec + _EPSILON
+            and other.amplitude > note.amplitude
+            for other in notes
+        )
+    ]
+
+
+def _drop_octave_ghosts(notes: list[RawNote], params: CleanupParams) -> list[RawNote]:
+    """Drop octave, twelfth and double-octave ghosts of a lower note, even loud ones.
+
+    A ghost starting with its root (``ghost_onset_window_sec``) goes whatever its loudness,
+    unless the root also has a fifth at that onset: that is a power-chord stack and is
+    left to the stack rules. A quiet ghost that starts while its root still rings goes too.
+    """
+    kept: list[RawNote] = []
+    for note in notes:
+        if any(_is_ghost_of(note, root, notes, params) for root in notes if root is not note):
+            continue
+        kept.append(note)
+    return kept
+
+
+def _is_ghost_of(
+    note: RawNote, root: RawNote, notes: Sequence[RawNote], params: CleanupParams
+) -> bool:
+    """Return True if ``note`` is a ghost of ``root`` under the rules of ``_drop_octave_ghosts``."""
+    offset = note.start - root.start
+    if (
+        note.midi - root.midi > params.ghost_far_semitones
+        and abs(offset) <= params.ghost_onset_window_sec + _EPSILON
+        and note.amplitude < root.amplitude
+    ):
+        return True
+    if note.midi - root.midi not in params.ghost_intervals:
+        return False
+    if abs(offset) <= params.ghost_onset_window_sec + _EPSILON:
+        cluster = [
+            other
+            for other in notes
+            if other is not note
+            and abs(other.start - root.start) <= params.ghost_onset_window_sec + _EPSILON
+        ]
+        if any(other.midi - root.midi == _FIFTH_INTERVAL for other in cluster):
+            return False
+        if note.midi - root.midi == _TWELFTH_INTERVAL:
+            # A quiet twelfth is a harmonic of one note; a comparable one is a stack that
+            # rule 6 turns into a power chord.
+            return note.amplitude < params.ghost_twelfth_amplitude_ratio * root.amplitude
+        return not any(other.midi - root.midi == _TWELFTH_INTERVAL for other in cluster)
+    rings = 0.0 < offset <= params.ghost_ring_sec + _EPSILON and note.start <= root.end
+    arrives_just_before = -params.ghost_near_sec - _EPSILON <= offset <= 0.0
+    return (
+        (rings or arrives_just_before)
+        and note.amplitude <= params.ghost_ring_max_amplitude + _EPSILON
+        and note.amplitude <= params.ghost_ring_amplitude_ratio * root.amplitude + _EPSILON
+    )
 
 
 def _group_by_onset(notes: list[RawNote], window_sec: float) -> list[list[RawNote]]:
@@ -186,6 +361,41 @@ def _in_stack(group: Sequence[RawNote], params: CleanupParams) -> bool:
     """Return True if every note lies a ``power_stack_intervals`` step above the lowest note."""
     root = min(note.midi for note in group)
     return all(note.midi - root in params.power_stack_intervals for note in group)
+
+
+def _merge_strums(
+    pending: list[tuple[float, list[RawNote]]], params: CleanupParams
+) -> list[tuple[float, list[RawNote]]]:
+    """Join two groups that a slow strum split into one power-chord group.
+
+    Two neighbouring groups starting within ``strum_window_sec`` become one group when
+    together they form a power-chord stack with a fifth (root, fifth, octaves) and
+    neither group has a fifth on its own.
+    """
+    result: list[tuple[float, list[RawNote]]] = []
+    for onset, group in pending:
+        if result:
+            last_onset, last_group = result[-1]
+            union = last_group + group
+            root = min(note.midi for note in union)
+            offsets = {note.midi - root for note in union}
+            if (
+                onset - last_onset <= params.strum_window_sec + _EPSILON
+                and _FIFTH_INTERVAL in offsets
+                and offsets <= set(params.power_stack_intervals)
+                and not _has_fifth(last_group)
+                and not _has_fifth(group)
+            ):
+                result[-1] = (last_onset, union)
+                continue
+        result.append((onset, group))
+    return result
+
+
+def _has_fifth(group: Sequence[RawNote]) -> bool:
+    """Return True if a note of ``group`` sits a perfect fifth above another one."""
+    midis = {note.midi for note in group}
+    return any(midi + _FIFTH_INTERVAL in midis for midi in midis)
 
 
 def _recover_low_roots(

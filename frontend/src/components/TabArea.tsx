@@ -24,6 +24,7 @@ const WEAK_NOTICE_KEY: Record<ConcreteGuitarSource, MessageKey> = {
   guitar: "tab.weakGuitar",
   "guitar+other": "tab.weakGuitar.guitarOther",
   melodic: "tab.weakGuitar.melodic",
+  mix: "tab.weakGuitar.mix",
 };
 
 /** A layout tagged with the song it belongs to, so a layout of an earlier song is never used. */

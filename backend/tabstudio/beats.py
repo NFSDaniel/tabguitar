@@ -12,7 +12,7 @@ from __future__ import annotations
 import itertools
 import json
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -31,6 +31,15 @@ STAGE_VERSION = 1
 BEATS_FORMAT_VERSION = 1
 DEFAULT_BEATS_PER_BAR = 4
 DOWNBEAT_TOLERANCE = 0.4
+MAX_PLAUSIBLE_INTERVAL_SEC = 1.2
+MIN_PLAUSIBLE_INTERVAL_SEC = 0.25
+MIN_BEATS_PER_SEC = 0.6
+MAX_IRREGULAR_FRACTION = 0.25
+IRREGULAR_DEVIATION = 0.4
+MAX_OUTSIDE_ONSET_FRACTION = 0.25
+FALLBACK_MIN_BPM = 60.0
+FALLBACK_MAX_BPM = 120.0
+FALLBACK_DEFAULT_BPM = 90.0
 
 _ALLOWED_BEATS_PER_BAR: tuple[int, int] = (3, 4)
 _BEATS_SOURCES: tuple[str, ...] = get_args(BeatSource)
@@ -158,6 +167,83 @@ def build_beat_grid(raw: RawBeats, duration: float) -> BeatGrid:
     )
     tempo = 60.0 / float(np.median(intervals))
     return BeatGrid(beats_per_bar=beats_per_bar, beats=beats, tempo_bpm_median=tempo)
+
+
+def is_grid_plausible(raw: RawBeats, duration: float, onsets: Sequence[float] = ()) -> bool:
+    """Return True if the tracker's beats look like a real, usable beat grid.
+
+    A grid is implausible when it has fewer than four beats, fewer than
+    ``MIN_BEATS_PER_SEC`` beats per second of audio, a median interval outside
+    ``MIN_PLAUSIBLE_INTERVAL_SEC`` to ``MAX_PLAUSIBLE_INTERVAL_SEC``, more than
+    ``MAX_IRREGULAR_FRACTION`` of its intervals deviating from the median by more than
+    ``IRREGULAR_DEVIATION``, or when more than ``MAX_OUTSIDE_ONSET_FRACTION`` of the
+    given note ``onsets`` fall outside the beat span (one median interval of slack).
+    Music without drums or with a free tempo makes the tracker return such grids.
+    """
+    values = np.asarray(tuple(raw.beats), dtype=np.float64)
+    values = np.unique(values[np.isfinite(values)])
+    if values.size < 4 or not duration > 0:
+        return False
+    intervals = np.diff(values)
+    median = float(np.median(intervals))
+    if not MIN_PLAUSIBLE_INTERVAL_SEC <= median <= MAX_PLAUSIBLE_INTERVAL_SEC:
+        return False
+    if values.size / duration < MIN_BEATS_PER_SEC:
+        return False
+    irregular = np.abs(intervals - median) > IRREGULAR_DEVIATION * median
+    if float(np.mean(irregular)) > MAX_IRREGULAR_FRACTION:
+        return False
+    if len(onsets) > 0:
+        times = np.asarray(tuple(onsets), dtype=np.float64)
+        outside = (times < values[0] - median) | (times > values[-1] + median)
+        if float(np.mean(outside)) > MAX_OUTSIDE_ONSET_FRACTION:
+            return False
+    return True
+
+
+def constant_tempo_beats(onsets: Sequence[float], duration: float) -> RawBeats:
+    """Return a constant-tempo beat list for free-tempo music, anchored at the first onset.
+
+    The tempo is the one in ``FALLBACK_MIN_BPM`` to ``FALLBACK_MAX_BPM`` (searched in
+    half-BPM steps) whose eighth-note grid the onsets fit best, measured by the length
+    of the mean phase vector of the onsets modulo the eighth-note period. With fewer than
+    three onsets ``FALLBACK_DEFAULT_BPM`` is used. The first beat is the grid line at or
+    just before the first onset, and every fourth beat is a downbeat.
+
+    Raises:
+        ValueError: If ``duration`` is not positive.
+    """
+    if not duration > 0:
+        raise ValueError(f"duration must be positive, got {duration}")
+    times = np.sort(np.asarray([t for t in onsets if np.isfinite(t) and 0 <= t <= duration]))
+    bpm = FALLBACK_DEFAULT_BPM
+    if times.size >= 3:
+        candidates = np.arange(FALLBACK_MIN_BPM, FALLBACK_MAX_BPM + 0.25, 0.5)
+        scores = []
+        for candidate in candidates:
+            eighth = 30.0 / candidate
+            scores.append(abs(np.mean(np.exp(2j * np.pi * times / eighth))))
+        # Prefer the lowest tempo among near-equal fits: a slower grid is easier to read.
+        best = max(scores)
+        bpm = float(candidates[next(i for i, v in enumerate(scores) if v >= best - 0.02)])
+    period = 60.0 / bpm
+    first = float(times[0]) if times.size else 0.0
+    if times.size >= 3:
+        eighth = period / 2.0
+        phase = np.angle(np.mean(np.exp(2j * np.pi * times / eighth))) / (2.0 * np.pi)
+        line = phase * eighth
+        # Start on the eighth-grid line at, or a sixteenth after, the first onset at the latest.
+        first = float(line + np.floor((first - line) / eighth + 0.25) * eighth)
+    count = int(np.floor((duration - first) / period + 1e-9)) + 1
+    beats = tuple(first + k * period for k in range(max(count, 2)))
+    return RawBeats(beats=beats, downbeats=beats[::4])
+
+
+def plausible_beats(raw: RawBeats, duration: float, onsets: Sequence[float] = ()) -> RawBeats:
+    """Return ``raw`` if it is a plausible grid, otherwise a constant-tempo grid from ``onsets``."""
+    if is_grid_plausible(raw, duration, onsets):
+        return raw
+    return constant_tempo_beats(onsets, duration)
 
 
 def _beat_checkpoint() -> Path:

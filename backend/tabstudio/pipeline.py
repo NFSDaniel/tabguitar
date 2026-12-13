@@ -36,7 +36,7 @@ from tabstudio.audio_io import (
     write_flac,
 )
 from tabstudio.bass_track import compute_bass_track
-from tabstudio.beats import BeatSource, build_beat_grid, load_beats_raw
+from tabstudio.beats import BeatSource, build_beat_grid, load_beats_raw, plausible_beats
 from tabstudio.cleanup import clean_notes
 from tabstudio.click import render_click
 from tabstudio.fretboard import assign_positions
@@ -143,7 +143,7 @@ class PipelineOptions:
 
     Attributes:
         tuning: Name of a tuning in ``song_model.TUNINGS``.
-        guitar_source: ``"auto"``, ``"guitar"``, ``"guitar+other"`` or ``"melodic"`` for transcription.
+        guitar_source: ``"auto"``, ``"guitar"``, ``"guitar+other"``, ``"melodic"`` or ``"mix"`` for transcription.
         beat_source: ``"mix"`` or ``"drums"`` for beat tracking.
         title: Song title; defaults to the input file name without its suffix.
         artist: Artist name; empty by default.
@@ -505,9 +505,14 @@ def _build_song_stage(ctx: StageContext) -> None:
     song_dir = ctx.song_dir
     info = json.loads((song_dir / "input.json").read_text(encoding="utf-8"))
     duration = float(info["duration_sec"])
-    grid = build_beat_grid(load_beats_raw(song_dir), duration)
     tuning = Tuning(name=ctx.opts.tuning, midi=TUNINGS[ctx.opts.tuning])
     groups = clean_notes(load_notes_raw(song_dir), tuning, bass=compute_bass_track(song_dir))
+    raw_beats = load_beats_raw(song_dir)
+    onsets = [group.t for group in groups]
+    beats_used = plausible_beats(raw_beats, duration, onsets)
+    if beats_used is not raw_beats:
+        _LOGGER.info("Beat grid implausible, using a constant-tempo grid from the note onsets")
+    grid = build_beat_grid(beats_used, duration)
     measures = assign_positions(quantize(groups, grid), tuning)
     beat_map = BeatMap(tempo_bpm_median=grid.tempo_bpm_median, beats=grid.beats)
     title = ctx.opts.title if ctx.opts.title is not None else ctx.input_path.stem

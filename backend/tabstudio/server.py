@@ -505,22 +505,30 @@ async def _delete_song(request: Request) -> Response:
 
     Answers 409 while an import runs, and 409 or 500 with a generic JSON body when the
     folder cannot be removed. OS details go to the log only.
+
+    The entire check-and-delete sequence runs under ``library._LOCK`` (an RLock), which
+    is also used by ``JobManager.is_busy``, ``JobManager.start``, and
+    ``JobManager.start_reprocess``. This prevents a race where a DELETE arrives during
+    an import: the lock serializes the busy check and the folder removal with the job
+    start, so either the delete sees the job as busy (409) or the job sees the song
+    as missing (JobBusyError on next start).
     """
     song_id = _song_id_or_none(request)
     if song_id is None:
         return _not_found()
-    if _job_manager(request).is_busy():
-        return _error(409, "busy", "An import is running; delete the song after it finishes")
-    if library.get(song_id) is None and not paths.song_dir(song_id).is_dir():
-        return _not_found()
-    try:
-        library.delete(song_id)
-    except PermissionError as exc:
-        logger.warning("Song %s is in use and cannot be deleted: %s", song_id, exc)
-        return _error(409, "song_locked", "The song is in use. Try again later")
-    except OSError as exc:
-        logger.error("Song %s cannot be deleted: %s", song_id, exc)
-        return _error(500, "delete_failed", "The song could not be deleted")
+    with library._LOCK:
+        if _job_manager(request).is_busy():
+            return _error(409, "busy", "An import is running; delete the song after it finishes")
+        if library.get(song_id) is None and not paths.song_dir(song_id).is_dir():
+            return _not_found()
+        try:
+            library.delete(song_id)
+        except PermissionError as exc:
+            logger.warning("Song %s is in use and cannot be deleted: %s", song_id, exc)
+            return _error(409, "song_locked", "The song is in use. Try again later")
+        except OSError as exc:
+            logger.error("Song %s cannot be deleted: %s", song_id, exc)
+            return _error(500, "delete_failed", "The song could not be deleted")
     return Response(status_code=204)
 
 

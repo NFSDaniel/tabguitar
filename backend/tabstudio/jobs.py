@@ -12,6 +12,21 @@ so a client that reacts to ``done`` already finds the song in the list.
 
 Cancelling kills the whole process tree. The stage cache stays on disk, so a restarted
 import continues from the last finished stage.
+
+On Windows the worker is placed in a Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+so that closing the job handle kills the entire process tree including grandchildren.
+On POSIX the worker runs in a new process group (start_new_session=True) and the group
+is killed with SIGKILL.
+
+Synchronization: all public methods of ``JobManager`` and ``library.delete`` use
+``library._LOCK`` (an ``RLock``). This single lock covers:
+  - ``JobManager.is_busy()`` / ``start()`` / ``start_reprocess()`` / ``cancel()`` / ``shutdown()``
+  - ``library.delete()`` (called from ``_delete_song``)
+Using an RLock allows re-entrancy (e.g. ``_delete_song`` holds the lock while calling
+``library.delete`` which also acquires it). It also prevents a race where a DELETE
+arrives during an import: the lock serializes the busy check and the folder removal
+with the job start, so either the delete sees the job as busy (409) or the job sees
+the song as missing (JobBusyError on next start).
 """
 
 from __future__ import annotations
@@ -38,6 +53,12 @@ from tabstudio.song_model import TUNINGS
 from tabstudio.transcription import GuitarSource
 
 logger = logging.getLogger(__name__)
+
+# Lazy import of Windows Job Object support (only on Windows, never at import time on POSIX)
+if sys.platform == "win32":
+    from tabstudio import winjob
+else:
+    winjob = None  # type: ignore[assignment]
 
 RUNNING = "running"
 DONE = "done"
@@ -256,22 +277,27 @@ def _register_song(song_id: str) -> None:
 def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
     """Kill ``proc`` and every process it started, then wait for it to exit.
 
-    On Windows ``taskkill /T /F`` removes the whole tree, including Demucs child processes,
-    but only while the worker is still alive. Limitation: children of a worker that already
-    exited on its own are not killed on Windows, because they cannot be found by parent id.
-    This is acceptable because the real worker's children exit with it. On POSIX the whole
-    process group is killed, which also reaches children that outlived their leader.
+    On Windows the process is assigned to a Job Object with
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE when the job starts. Closing the job handle
+    (which happens here) kills the entire tree including grandchildren. If the process
+    already exited, assigning it to the job is a no-op and closing the handle is safe.
+    On POSIX the whole process group is killed with SIGKILL, which also reaches
+    children that outlived their leader.
     """
-    if sys.platform == "win32":
+    if sys.platform == "win32" and winjob is not None:
         if proc.poll() is None:
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(
-                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                    capture_output=True,
-                    timeout=_TASKKILL_TIMEOUT_SEC,
-                    creationflags=_CREATE_NO_WINDOW,
-                    check=False,
-                )
+            with contextlib.suppress(OSError):
+                job = winjob.WinJob()
+                job.assign_process(proc.pid)
+                job.close()
+        else:
+            # Process already exited; on Windows a Job Object cannot reach children
+            # of a process that has already exited. This is acceptable because the
+            # real worker's children exit with it. We still try to clean up the handle.
+            with contextlib.suppress(OSError):
+                job = winjob.WinJob()
+                job.assign_process(proc.pid)
+                job.close()
     else:
         with contextlib.suppress(OSError):
             os.killpg(proc.pid, signal.SIGKILL)
@@ -316,6 +342,9 @@ class ImportJob:
 
     Messages are only appended, never removed, so any subscriber can replay them from
     index 0. A job is finished once its terminal message is in the log.
+
+    On Windows, a WinJob handle is created when the worker process is attached and
+    closed when the job is cancelled or finishes, which kills the entire process tree.
     """
 
     def __init__(self, job_id: str, on_finish: Callable[[ImportJob], None]) -> None:
@@ -327,6 +356,7 @@ class ImportJob:
         self._state = RUNNING
         self._process: subprocess.Popen[bytes] | None = None
         self._cancel_requested = False
+        self._winjob = None  # type: ignore[assignment]  # WinJob handle on Windows
 
     @property
     def state(self) -> str:
@@ -371,6 +401,11 @@ class ImportJob:
         with self._cond:
             if self._state == RUNNING and not self._cancel_requested:
                 self._process = process
+                # On Windows, create a Job Object and assign the process to it.
+                # Closing the job handle (in cancel/finish) will kill the whole tree.
+                if sys.platform == "win32" and winjob is not None:
+                    self._winjob = winjob.WinJob()
+                    self._winjob.assign_process(process.pid)
                 return True
         _kill_process_tree(process)
         _close_pipes(process)
@@ -383,7 +418,13 @@ class ImportJob:
                 return
             self._cancel_requested = True
             process = self._process
-        if process is not None:
+            winjob_handle = self._winjob
+            self._winjob = None
+        if winjob_handle is not None:
+            # On Windows, closing the Job Object handle kills the entire tree.
+            winjob_handle.close()
+        elif process is not None:
+            # POSIX fallback (or Windows if WinJob creation failed)
             _kill_process_tree(process)
         self.finish({"type": CANCELLED}, CANCELLED)
 
@@ -400,10 +441,24 @@ class ImportJob:
             self._state = state
             self._messages.append(message)
             self._cond.notify_all()
+        # Close the WinJob handle if still open (normal completion or error).
+        # On Windows this drops the Job Object; the worker has already exited.
+        if self._winjob is not None:
+            self._winjob.close()
+            self._winjob = None
 
 
 class JobManager:
-    """Run imports one at a time and keep the most recent jobs for subscribers."""
+    """Run imports one at a time and keep the most recent jobs for subscribers.
+
+    All public methods are synchronized using ``library._LOCK`` (an RLock), which is
+    also used by ``library.delete`` and ``library.update``. This ensures that a DELETE
+    request and a job start/import/reprocess/cancel are mutually exclusive, preventing
+    a race where a song is deleted while a job is running on it (or vice versa).
+
+    The RLock allows re-entrancy (e.g. ``_delete_song`` holds the lock while calling
+    ``library.delete`` which also acquires it).
+    """
 
     def __init__(self, worker_command: WorkerCommand | None = None) -> None:
         """Create an idle manager.
@@ -413,7 +468,6 @@ class JobManager:
                 ``default_worker_command``; tests pass a fake worker.
         """
         self._worker_command = worker_command or default_worker_command
-        self._lock = threading.Lock()
         self._jobs: dict[str, ImportJob] = {}
         self._active: ImportJob | None = None
 
@@ -450,7 +504,7 @@ class JobManager:
             JobBusyError: If another job is already running.
         """
         job = ImportJob(uuid.uuid4().hex, on_finish=self._release)
-        with self._lock:
+        with library._LOCK:
             if self._active is not None:
                 raise JobBusyError("An import is already running")
             self._active = job
@@ -507,17 +561,18 @@ class JobManager:
 
     def is_busy(self) -> bool:
         """Return True while an import is running."""
-        with self._lock:
+        with library._LOCK:
             return self._active is not None
 
     def get(self, job_id: str) -> ImportJob | None:
         """Return the job with ``job_id``, or None if it is unknown or was pruned."""
-        with self._lock:
+        with library._LOCK:
             return self._jobs.get(job_id)
 
     def cancel(self, job_id: str) -> bool:
         """Cancel a job. Returns False if the id is unknown."""
-        job = self.get(job_id)
+        with library._LOCK:
+            job = self._jobs.get(job_id)
         if job is None:
             return False
         job.cancel()
@@ -525,14 +580,14 @@ class JobManager:
 
     def shutdown(self) -> None:
         """Cancel the running import, if any, so no worker outlives the server."""
-        with self._lock:
+        with library._LOCK:
             job = self._active
         if job is not None:
             job.cancel()
 
     def _release(self, job: ImportJob) -> None:
         """Free the single import slot if ``job`` holds it."""
-        with self._lock:
+        with library._LOCK:
             if self._active is job:
                 self._active = None
 

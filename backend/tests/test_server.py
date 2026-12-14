@@ -510,6 +510,111 @@ def test_reprocess_while_job_running_returns_409(
         manager.shutdown()
 
 
+# Concurrency tests: DELETE vs import/reprocess
+
+
+def _make_hanging_manager(
+    tmp_path: Path, data_dir: Path, iteration: int
+) -> tuple[jobs.JobManager, Path]:
+    """Create a JobManager with a hanging worker and a media file."""
+    media_file = data_dir / f"track-{iteration}.mp3"
+    media_file.write_bytes(b"dummy audio")
+
+    fake_worker = Path(__file__).resolve().parent / "support" / "fake_worker.py"
+
+    def hanging_worker(args: list[str]) -> list[str]:
+        return [
+            sys.executable,
+            str(fake_worker),
+            json.dumps(
+                {
+                    "lines": [json.dumps({"type": "stage", "stage": "separate", "state": "start"})],
+                    "pause_sec": 600,
+                }
+            ),
+            *args,
+        ]
+
+    manager = jobs.JobManager(worker_command=hanging_worker)
+    return manager, media_file
+
+
+@pytest.mark.parametrize("iteration", range(20))
+def test_delete_while_import_runs_returns_409_deterministic(
+    iteration: int,
+    data_dir: Path,
+    frontend: Path,
+    tmp_path: Path,
+) -> None:
+    """DELETE during an import must always return 409 busy (20 iterations for determinism)."""
+    manager, media_file = _make_hanging_manager(tmp_path, data_dir, iteration)
+    app = server.create_app(TOKEN, PORT, job_manager=manager)
+    test_client = TestClient(app, base_url=BASE_URL)
+
+    try:
+        # Start a hanging import
+        import_job_id = manager.start(
+            str(media_file), jobs.ImportOptions(tuning="standard", guitar_source="guitar")
+        )
+        assert import_job_id is not None
+        # Wait for the job to start (first message published)
+        time.sleep(0.5)
+
+        # Try to delete a song - should get 409 busy
+        response = test_client.delete(f"/api/songs/{SONG_ID}", headers=AUTH)
+        assert response.status_code == 409
+        assert response.json()["error"] == "busy"
+    finally:
+        manager.shutdown()
+
+
+@pytest.mark.parametrize("iteration", range(20))
+def test_delete_while_reprocess_runs_returns_409_deterministic(
+    iteration: int,
+    data_dir: Path,
+    frontend: Path,
+    tmp_path: Path,
+) -> None:
+    """DELETE during a reprocess must always return 409 busy (20 iterations for determinism)."""
+    # Create a song directory with minimal files for reprocess
+    song_id = "abcdef0123456789"
+    song = paths.song_dir(song_id)
+    (song / "audio").mkdir(parents=True)
+    (song / "stems").mkdir(parents=True)
+    samples = np.zeros((44100, 2), dtype=np.float32)
+    audio_io.write_flac(song / "audio" / "mix.flac", samples, 44100)
+    (song / "input.json").write_text(
+        json.dumps(
+            {
+                "source_filename": "track.mp3",
+                "source_sha256": song_id + "0" * 48,
+                "duration_sec": 10.0,
+                "imported_at": "2026-12-11T10:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    manager, _media_file = _make_hanging_manager(tmp_path, data_dir, iteration)
+    app = server.create_app(TOKEN, PORT, job_manager=manager)
+    test_client = TestClient(app, base_url=BASE_URL)
+
+    try:
+        # Start a hanging reprocess
+        reprocess_job_id = manager.start_reprocess(
+            song_id, jobs.ReprocessOptions(tuning="standard", guitar_source="guitar")
+        )
+        assert reprocess_job_id is not None
+        time.sleep(0.5)
+
+        # Try to delete the song - should get 409 busy
+        response = test_client.delete(f"/api/songs/{song_id}", headers=AUTH)
+        assert response.status_code == 409
+        assert response.json()["error"] == "busy"
+    finally:
+        manager.shutdown()
+
+
 def test_reprocess_unknown_field_returns_400(client: TestClient) -> None:
     response = client.post(
         f"/api/songs/{SONG_ID}/reprocess",

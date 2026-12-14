@@ -9,7 +9,7 @@
 
 Cei 42 de pași rămân specificația (§5). Din 2026-12-12 **execuția se face pe faze**, nu pe micro-pași: un constructor Haiku primește o fază întreagă (pașii care ating același modul), orchestratorul verifică faza (diff + poarta G1–G8 prin comenzi reale) și se oprește pentru acordul utilizatorului înainte de faza următoare. Pașii marcați „Sonnet” în §5 (investigativi) pot fi preluați de orchestrator în cadrul fazei.
 
-**Starea la auditul din 2026-12-12:** pașii 1–27 făcuți și comiși (`c867795`); Pasul 22 doar partea (a) sintetică; Pasul 28 (motorul audio) scris și verificat la audit (bancul offline trece), comis cu Faza A. Din 2026-12-12 fazele rulează autonom (C → D → 40–41), cu commit local după fiecare poartă trecută; B, 39 și 42 cer utilizatorul. Din 2026-12-14, după evaluarea GuitarSet, ordinea de lucru e **F → G → H → I** (calitate, apoi fluxuri, fiabilitate și documentație), aprobată de utilizator.
+**Starea la 2026-12-14:** toți pașii 1–53 sunt implementați și testați local; rămân doar verificările manuale ale utilizatorului (Pasul 22c: melodii reale, Pasul 32: checklist WebView2, Pasul 39: Sandbox offline, Pasul 42: release). Numerele GuitarSet (30 de fragmente, acustică reală) trăiesc în `docs/evaluation.md`; testele de regresie sunt verzi pe `backend/tests/golden/quality_baseline.json`. Istoricul complet e în `progress.md`.
 
 | Faza | Pași | Module / fișiere | Punct de verificare (pe lângă G1–G8) | Cine |
 |---|---|---|---|---|
@@ -107,7 +107,7 @@ Un pas e gata doar când toate condițiile de mai jos sunt adevărate, **verific
 
 **Distribuire:** GitHub Releases → `TabStudio-Setup-x.y.z.exe`, complet offline → iconiță pe Desktop.
 
-**Cerințe minime:** Windows 10/11 x64, 8 GB RAM, ~3 GB spațiu liber. AI-ul rulează pe CPU. O melodie de 4 minute se procesează o singură dată, în 3–20 de minute în funcție de PC, apoi rămâne în cache.
+**Cerințe minime:** Windows 10/11 x64, 8 GB RAM, ~3 GB spațiu liber. AI-ul rulează pe CPU. O melodie de 4 minute se procesează o singură dată; separarea surselor (Demucs) și transcrierea (Basic Pitch) domină durata (zeci de secunde până la câteva minute pe melodiile reale), apoi rezultatul rămâne în cache.
 
 **Calculatorul de dezvoltare:** Python 3.11, Node 22, Git, Ryzen 5 3600, AMD RX 6600 XT (fără CUDA).
 
@@ -136,7 +136,7 @@ Un pas e gata doar când toate condițiile de mai jos sunt adevărate, **verific
 | Bibliotecă | SQLite = index care se poate reconstrui din folderele melodiilor (song.json e sursa de adevăr). | O singură sursă de adevăr. |
 | Împachetare | PyInstaller `--onedir`, 2 exe care împart bibliotecile, **confirmat în Windows Sandbox, offline; Planul B nu e necesar** (ADR-0002). `dist` ≈ 1,3 GB. Installer-ul trebuie să includă `vcruntime140_threads.dll` (lipsește pe un Windows curat; `torch_cpu.dll` o importă). Inno Setup **per utilizator** (fără admin) | `--onefile` ar extrage 1,5 GB la fiecare pornire. Instalarea fără admin e mai simplă pentru prieten. |
 | Limba interfeței | Engleză în MVP, textele centralizate în `src/i18n/en.ts` (româna e în backlog) | Portofoliu. Decizie deschisă: utilizatorul o poate schimba. |
-| Licența repo-ului | MIT (de confirmat de utilizator) | — |
+| Licența repo-ului | MIT | — |
 
 ---
 
@@ -179,6 +179,7 @@ Frontend:  fetch FLAC → decodeAudioData → AudioWorklet [câștig per pistă 
     evaluation.md
     01-guide-en.md 02-guide-ro.md 03-how-it-works-en.md
     04-deep-dive-en.md 05-how-it-works-ro.md 06-deep-dive-ro.md
+    07-macbook-ro.md
   backend/
     pyproject.toml  uv.lock
     tabstudio/
@@ -187,13 +188,16 @@ Frontend:  fetch FLAC → decodeAudioData → AudioWorklet [câștig per pistă 
       separation.py  transcription.py  cleanup.py  beats.py
       quantize.py  fretboard.py  click.py  alphatex.py  ascii_tab.py
       pipeline.py  library.py  server.py  jobs.py  app.py
+      settings.py  guitar_presence.py  bass_track.py  winjob.py
     tests/
       support/synth.py      (generator audio sintetic, Pasul 3)
+      support/guitarset.py  (parsare JAMS, metrici GuitarSet, Pasul 22)
+      support/processes.py  (ajutoare procese, Pasul 51)
       golden/               (fișiere de referință pentru teste)
       test_*.py
   frontend/                 (din Pasul 26)
   models/                   (în .gitignore, umplut de scripts/fetch_models.py)
-  scripts/  check_env.py  fetch_models.py  make_sync_fixture.py  evaluate.py  build.ps1
+  scripts/  check_env.py  fetch_models.py  make_sync_fixture.py  evaluate.py  evaluate_guitarset.py  build.ps1
   spikes/   packaging/  sync/   (cod de explorare, poate fi șters după Faza 4)
   packaging/ tabstudio.spec  installer.iss  assets/
 ```
@@ -233,7 +237,7 @@ TabStudio\
 |---|---|---|---|---|
 | `decode` | scumpă | fișierul utilizatorului | `audio/mix.flac`, `input.json` | sha-ul fișierului |
 | `separate` | scumpă | `mix.flac` | `stems/{guitar,vocals,bass,drums,rest}.flac`, `analysis/other.flac` | model, shifts, overlap |
-| `transcribe_raw` | scumpă | stems | `analysis/notes_raw.json` | source_used (`auto` rezolvat la `guitar` / `guitar+other` / `melodic` / `mix`; `mix` = tot mixul `audio/mix.flac`, când chitara nu e izolată: stem-ul `guitar` și varianta `melodic` sunt ambele slabe față de mix), pragurile Basic Pitch |
+| `transcribe_raw` | scumpă | stems | `analysis/notes_raw.json` | source_used (`auto` rezolvat la `guitar` / `guitar+other` / `melodic` / `mix`; `mix` = tot mixul `audio/mix.flac`, când chitara nu e izolată: stem-ul `guitar` și varianta `melodic` sunt ambele slabe față de mix), pragurile Basic Pitch; audio-ul e procesat în bucăți de 20 s cu 1 s suprapunere, progresul e raportat la fiecare bucată |
 | `beats` | scumpă | `mix.flac` sau `drums.flac` | `analysis/beats.json` | beat_source |
 | `build_song` | ieftină, **rulează mereu** | notes_raw, beats | `song.json`, `song.alphatex`, `stems/click.flac` | — |
 
@@ -317,23 +321,25 @@ Comanda: `tabstudio process <fișier> --json-progress [--tuning standard|eb|drop
 **Securitate:**
 - ascultă doar pe `127.0.0.1`, pe un port primit de la sistem (bind pe portul 0);
 - token aleator de 32 de octeți, cerut la `/api/*` și `/media/*` prin header-ul `X-TabStudio-Token` sau prin `?t=` (pentru SSE și media);
-- header-ul `Host` trebuie să fie `127.0.0.1:<port>`;
-- toate răspunsurile poartă `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp` și `Cross-Origin-Resource-Policy: same-origin`.
+- header-ul `Host` trebuie să fie `127.0.0.1:<port>` **sau** `localhost:<port>`;
+- toate răspunsurile poartă `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff` și `Referrer-Policy: no-referrer`; răspunsurile `/api` au și `Cache-Control: no-store`.
 
 | Metodă | Cale | Corp / Răspuns |
 |---|---|---|
 | GET | `/api/health` | `{ok, version}` |
+| GET | `/api/diagnostics` | `{version, os, log_tail}` (ultimele 50 de linii din `app.log`) |
 | GET | `/api/songs?q=` | `[{id,title,artist,duration_sec,created_at,tuning,last_position_sec,last_speed}]` |
 | GET | `/api/songs/{id}` | song.json |
 | PATCH | `/api/songs/{id}` | `{title?, artist?, last_position_sec?, last_speed?}` |
-| DELETE | `/api/songs/{id}` | 204 |
-| POST | `/api/dialog/open-audio` | `{path: string \| null}` (dialog nativ pywebview) |
+| DELETE | `/api/songs/{id}` | 204; 409 dacă rulează un import sau fișier blocat |
+| POST | `/api/songs/{id}/reprocess` | `{tuning?, guitar_source?}` → `{job_id}`; 409 busy; 404 dacă nu există |
+| POST | `/api/dialog/open-audio` | `{path: string \| null}` (dialog nativ pywebview); 503 dacă fereastra nu e gata |
 | POST | `/api/import` | `{path, tuning, guitar_source, title?, artist?}` (`guitar_source` ∈ `auto\|guitar\|guitar+other\|melodic\|mix`) → `{job_id}`; 409 dacă rulează deja un job |
-| GET | `/api/jobs/{job_id}/events` | SSE: mesajele din §4.5, plus `{"type":"cancelled"}` |
+| GET | `/api/jobs/{job_id}/events` | SSE: mesajele din §4.5, plus `{"type":"cancelled"}`; keep-alive 15 s |
 | POST | `/api/jobs/{job_id}/cancel` | 204 |
 | GET/PUT | `/api/settings` | `{latency_offset_ms, default_tuning}` |
-| POST | `/api/export` | corp binar + `?name=` → dialog „Save as” → `{saved_path \| null}` |
-| GET | `/media/{id}/{rel_path}` | doar fișiere din folderul melodiei, cu extensia `.flac`, `.alphatex` sau `.json` |
+| POST | `/api/export` | corp binar + `?name=` → dialog „Save as” → `{saved_path \| null}`; 503 dacă fereastra nu e gata |
+| GET/HEAD | `/media/{id}/{rel_path}` | fișiere `.flac`, `.json`, `.alphatex` din folderul melodiei; **Range suportat**; căi nevalide = 404 |
 
 ### 4.7 Motorul audio și sincronizarea
 
@@ -348,7 +354,7 @@ Comanda: `tabstudio process <fișier> --json-progress [--tuning standard|eb|drop
 - Ceasul pe firul principal: `songTime = srcPosAudible/44100 + (acum − contextTime − (outputLatency + baseLatency))·speed + latency_offset_ms/1000`, unde `acum` = `AudioContext.currentTime` interpolat cu `performance.now()` între salturile cuantei de randare (limitat la 50 ms) (ADR-0004). Măsurat în pane: panta ceasului 0.501 / 0.4996 s/s la 0.5x, fără pași înapoi, ceas înghețat în pauză.
 - **Reguli pentru câștig:** dacă există cel puțin un Solo, câștigul efectiv e `vol` pentru pistele pe Solo și 0 pentru celelalte. Altfel, câștigul e 0 pentru pistele pe Mute și `vol` pentru restul. Pista click pornește pe Mute.
 - **Seek:** mesaj spre worklet care resetează starea stretcher-ului (`reset()`); primele ~60 ms după seek sunt un scurt fade-in (ADR-0004). La pauză se raportează `srcPos` (ceasul sare ~60 ms·viteză înainte), iar la reluare apare un pas minuscul înapoi (~20 ms) până la primul raport „playing”; soluție: se ignoră rapoartele mai vechi decât ultimul mesaj `play` (ADR-0004, puncte deschise).
-- **Supraveghere de securitate pentru motor** (ADR-0003, ADR-0005): worklet-ul compilează WASM și folosește `new Function`; răspunsurile poartă COOP/COEP/CORP (§4.6), iar un CSP, dacă se adaugă, trebuie să permită `'unsafe-eval'` / `'wasm-unsafe-eval'` pentru origin-ul aplicației. Orice resursă (fonturi, worklet, WASM, alphaTab) vine de la același server (`require-corp`). `/media` nu cere `Range`, fiindcă fișierele se încarcă întregi (ADR-0005).
+- **Supraveghere de securitate pentru motor** (ADR-0003, ADR-0005): worklet-ul compilează WASM și folosește `new Function`; răspunsurile poartă COOP/COEP/CORP (§4.6), iar un CSP, dacă se adaugă, trebuie să permită `'unsafe-eval'` / `'wasm-unsafe-eval'` pentru origin-ul aplicației. Orice resursă (fonturi, worklet, WASM, alphaTab) vine de la același server (`require-corp`). `/media` suportă **Range** (prin `FileResponse`), deși player-ul încarcă fișierele întregi.
 
 **Cursorul** (funcții pure în `frontend/src/sync/`, testate cu vitest):
 - `timeToTick(beatMap, t)`:

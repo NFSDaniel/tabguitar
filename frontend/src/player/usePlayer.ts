@@ -1,8 +1,8 @@
 // The player hook (plan §4.7, §4.8): owns one audio engine per open song, its beat map, the mixer and
 // the transport state. Everything the screen shows about playback comes from here.
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { type ApiClient, getApiClient } from "../api/client";
-import { type Speed } from "../audio/clock";
+import { type Speed, isSupportedSpeed } from "../audio/clock";
 import { createAudioEngine, stemSources } from "../audio/defaultEngine";
 import { type AudioEngine, AudioEngineError } from "../audio/engine";
 import { TRACK_NAMES } from "../audio/gains";
@@ -69,6 +69,34 @@ interface LoadState {
 /** Position updates from the engine clock are throttled to this interval while playing, in milliseconds. */
 const CLOCK_THROTTLE_MS = 100;
 
+/** Debounce for speed-change saves, in milliseconds. */
+const SPEED_SAVE_DEBOUNCE_MS = 1000;
+
+/** Default playback speed (1x). */
+const DEFAULT_SPEED: Speed = 1;
+
+/** Round position to 3 decimal places for storage. */
+function roundPosition(seconds: number): number {
+  return Math.round(seconds * 1000) / 1000;
+}
+
+/** Clamp position to [0, duration]. */
+function clampPosition(seconds: number, duration: number): number {
+  if (duration <= 0) return 0;
+  return Math.max(0, Math.min(seconds, duration));
+}
+
+/** Best-effort save: logs a warning once per session if the promise rejects. */
+let hasLoggedSaveError = false;
+function saveBestEffort(promise: Promise<unknown>): void {
+  promise.catch((error: unknown) => {
+    if (!hasLoggedSaveError) {
+      hasLoggedSaveError = true;
+      console.warn("[TabStudio] Failed to save playback position:", error);
+    }
+  });
+}
+
 const browserFetch: typeof fetch = (input, init) => fetch(input, init);
 
 /** The song id from the `song` query parameter of the page address, or null. */
@@ -113,12 +141,32 @@ function loadingState(songId: string): LoadState {
 export function usePlayer(songId: string | null, options: PlayerOptions = {}): PlayerApi {
   const { client: clientOption, fetchFn = browserFetch, createEngine = createAudioEngine } = options;
   const [loaded, setLoaded] = useState<LoadState | null>(null);
-  const [speed, setSpeedState] = useState<Speed>(1);
+  const [speed, setSpeedState] = useState<Speed>(DEFAULT_SPEED);
   const [mixer, dispatchMixer] = useReducer(mixerReducer, undefined, initialMixerState);
 
   const current = loaded !== null && loaded.songId === songId ? loaded : null;
   const engine = current?.engine ?? null;
   const beatMap = current?.beatMap ?? null;
+
+  // Refs to track latest position, speed, playing for saves, avoiding re-runs on clock ticks.
+  const positionRef = useRef(current?.position ?? 0);
+  const speedRef = useRef(speed);
+  const playingRef = useRef(current?.playing ?? false);
+  // Ref to track the last speed that was successfully committed to the server.
+  // Initialized to default speed so that restoration to a different speed doesn't trigger a save.
+  const committedSpeedRef = useRef<Speed>(DEFAULT_SPEED);
+
+  useEffect(() => {
+    positionRef.current = current?.position ?? 0;
+  }, [current?.position]);
+
+  useEffect(() => {
+    speedRef.current = speed;
+  }, [speed]);
+
+  useEffect(() => {
+    playingRef.current = current?.playing ?? false;
+  }, [current?.playing]);
 
   // One engine per open song: created when the song opens, disposed when it closes or changes.
   useEffect(() => {
@@ -146,6 +194,7 @@ export function usePlayer(songId: string | null, options: PlayerOptions = {}): P
         if (settings !== null) {
           audio.setLatencyOffset(settings.latency_offset_ms);
         }
+        const duration = audio.durationSec;
         setLoaded({
           songId: id,
           status: "ready",
@@ -154,8 +203,33 @@ export function usePlayer(songId: string | null, options: PlayerOptions = {}): P
           error: null,
           playing: false,
           position: 0,
-          duration: audio.durationSec,
+          duration,
         });
+
+        // Restore saved position and speed for this song (best effort).
+        void (async () => {
+          try {
+            const songs = await client.listSongs();
+            const entry = songs.find((s) => s.id === id);
+            if (!entry) return;
+            const restoredPosition = clampPosition(entry.last_position_sec, duration);
+            const restoredSpeed = isSupportedSpeed(entry.last_speed) ? entry.last_speed : DEFAULT_SPEED;
+            audio.seek(restoredPosition);
+            if (restoredSpeed !== DEFAULT_SPEED) {
+              // Update committedSpeedRef BEFORE setSpeedState so the speed-change effect
+              // sees the new speed as already committed and doesn't schedule a save.
+              committedSpeedRef.current = restoredSpeed;
+              audio.setSpeed(restoredSpeed);
+              setSpeedState(restoredSpeed);
+            }
+            // Update the position in state to reflect the restored position.
+            setLoaded((previous) =>
+              previous?.engine === audio ? { ...previous, position: restoredPosition } : previous,
+            );
+          } catch {
+            // Best effort: ignore errors, playback continues from 0 at 1x.
+          }
+        })();
       } catch (error: unknown) {
         if (isActive()) {
           setLoaded({ ...loadingState(id), status: "error", error: playerErrorKey(error) });
@@ -205,6 +279,73 @@ export function usePlayer(songId: string | null, options: PlayerOptions = {}): P
       stopEnded();
     };
   }, [engine]);
+
+  // Save on play -> pause transition.
+  const prevPlayingRef = useRef(current?.playing ?? false);
+  useEffect(() => {
+    if (engine === null || songId === null) return;
+    const wasPlaying = prevPlayingRef.current;
+    const isPlaying = current?.playing ?? false;
+    prevPlayingRef.current = isPlaying;
+    if (wasPlaying && !isPlaying) {
+      const client = clientOption ?? getApiClient();
+      const position = roundPosition(positionRef.current);
+      saveBestEffort(client.patchSong(songId, { last_position_sec: position, last_speed: speedRef.current }));
+    }
+  }, [current?.playing, engine, songId, clientOption]);
+
+  // Save on speed change (debounced) — only when speed actually changes from a previously committed value.
+  const speedSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (engine === null || songId === null) return;
+    if (speed === committedSpeedRef.current) return; // No actual change from last committed value
+    if (speedSaveTimerRef.current !== null) {
+      clearTimeout(speedSaveTimerRef.current);
+    }
+    speedSaveTimerRef.current = setTimeout(() => {
+      const client = clientOption ?? getApiClient();
+      const position = roundPosition(positionRef.current);
+      saveBestEffort(client.patchSong(songId, { last_position_sec: position, last_speed: speed }));
+      committedSpeedRef.current = speed;
+    }, SPEED_SAVE_DEBOUNCE_MS);
+    return () => {
+      if (speedSaveTimerRef.current !== null) {
+        clearTimeout(speedSaveTimerRef.current);
+        speedSaveTimerRef.current = null;
+      }
+    };
+  }, [speed, engine, songId, clientOption]);
+
+  // Save on pagehide / visibilitychange (document hidden) and on unmount / song change.
+  // Stable dependencies: songId, clientOption only. Latest position/speed read from refs.
+  useEffect(() => {
+    if (songId === null) return;
+    const client = clientOption ?? getApiClient();
+
+    const saveNow = () => {
+      const position = roundPosition(positionRef.current);
+      saveBestEffort(client.patchSong(songId, { last_position_sec: position, last_speed: speedRef.current }));
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        saveNow();
+      }
+    };
+    const onPageHide = () => {
+      saveNow();
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageHide);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageHide);
+      // Save when the song changes or the hook unmounts.
+      saveNow();
+    };
+  }, [songId, clientOption]);
 
   const toggle = useCallback(() => {
     if (engine === null) {

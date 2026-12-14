@@ -6,7 +6,7 @@
 
 - **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Pasul 22 (a) și **(b) GuitarSet**: măsurate (2026-12-14). Rămân doar lucruri care cer utilizatorul (22c, 32, 39, 42, verificări vizuale).
 - **Sesiune pe MacBook (2026-12-14):** repo clonat, mediu pregătit (`uv` 0.13.15, Python 3.11.18, modelele AI, `node_modules`). Verificarea de pornire trece: backend 884 passed + 1 skipped (cu slow), frontend 368 passed, lint/typecheck/ruff curate. Build-ul Windows (exe/installer) nu se poate face pe Mac; `eval_data/` s-a descărcat din nou aici (ignorat de git).
-- **Faza F (43–54), în curs:** Pasul 43 (banc train/holdout + `--tune`) comis `6a483b7`; Pasul 44 (alegerea grilei de bătăi) **parțial**: tempo 0,82% și comp beat F 0,9814 trec, solo beat F 0,7398 ratează ținta de 0,75 cu 0,0102 (raportat onest, pragul nu s-a coborât). Următorii: 45, 46 (F), apoi 47–54.
+- **Faza F (43–54), în curs:** Pasul 43 (banc train/holdout + `--tune`) comis `6a483b7`; Pasul 44 (alegerea grilei de bătăi) **parțial**: tempo 0,82% și comp beat F 0,9814 trec, solo beat F 0,7398 ratează ținta de 0,75 cu 0,0102 (raportat onest, pragul nu s-a coborât). Pasul 47 (poziție + viteză salvate per melodie) comis: frontend 384 teste, typecheck/lint/build curate. Următorii: 45 (rulează), 46 (F), apoi 48–54 (G–I).
 - **Ultimul commit:** `fdabe2f` (plan F–I), `6a483b7` (Pasul 43). Nimic împins pe GitHub.
 - **Notă:** testul pe maneaua din `D:\Downloads\...` nu a putut fi rulat din sandbox (accesul în afara workspace-ului necesită rulare nesandboxată, refuzată de utilizator).
 
@@ -274,3 +274,9 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Porți: comp ≥0,97 ✅, tempo ≤5% ✅, solo ≥0,75 ❌ (0,7398). Nu s-a coborât pragul; cifra reală e raportată în `docs/evaluation.md`.
 - Cauza deficitului, măsurată: `01_Rock2_solo` alege grila din onesturi și ia 0,0 (onesturile Basic Pitch stau ~0,11 s după bătăile adnotate); fără el media solo ar fi 0,7565. Regresiile Funk1/Funk3 vin din plafonul `CANDIDATE_MAX_BPM=190` (grila reală 226–228 bpm).
 - Poarta: pytest 923 passed + 1 skipped, ruff check + format curate.
+
+### Pasul 47: poziția și viteza se salvează per melodie (2026-12-14) PASS, iterații: 2
+- `frontend/src/player/usePlayer.ts`: la deschidere, după ce sunetul e gata, un `client.listSongs()` (o singură dată, best effort) aduce `last_position_sec` (limită [0, durată]) și `last_speed` (doar din `SPEEDS`, altfel 1×); `seek` prin motor, fără autoplay. Salvare prin `patchSong`: la trecerea play→pause, la schimbarea vitezei cu debounce 1 s, la `pagehide`/`visibilitychange` cât timp documentul e ascuns, și la schimbarea melodiei/unmount. Poziția e rotunjită la 3 zecimale; eșecurile nu intră în starea de eroare (un singur `console.warn` per sesiune).
+- Iterația 2 a reparat două defecte pe care testele nu le prindeau: (1) efectul de salvare la `pagehide` avea `current?.position` în dependențe → `PATCH` de ~10 ori pe secundă în timpul redării; (2) efectul de debounce pentru viteză pornea și la montare și rescria poziția restaurată. Acum poziția/viteza stau în refs, iar dependențele efectului sunt doar `songId` și `clientOption`.
+- Teste noi (30 în `usePlayer.test.ts`): zero salve în timpul redării, exact una la pauză / `pagehide` / unmount, niciuna la `visibilitychange` cu „visible" sau imediat după deschidere.
+- Poarta: `npm test -- --run` 384 passed (42 fișiere), `typecheck`, `lint`, `build` curate.

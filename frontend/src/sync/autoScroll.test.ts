@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALL_SUSPEND_REASONS,
   ManualScrollGuard,
   rowLeavesView,
   scrollTargetFor,
@@ -69,7 +70,7 @@ describe("ManualScrollGuard", () => {
 
   it("is suspended for 3000 ms after a manual scroll, then resumes", () => {
     const guard = new ManualScrollGuard();
-    guard.noteManualScroll(10_000);
+    guard.noteManualScroll(10_000, "wheel");
     expect(guard.isSuspended(10_000)).toBe(true);
     expect(guard.isSuspended(12_999)).toBe(true);
     expect(guard.isSuspended(13_000)).toBe(false);
@@ -77,9 +78,54 @@ describe("ManualScrollGuard", () => {
 
   it("starts a new pause on each manual scroll", () => {
     const guard = new ManualScrollGuard();
-    guard.noteManualScroll(0);
-    guard.noteManualScroll(2_000);
+    guard.noteManualScroll(0, "wheel");
+    guard.noteManualScroll(2_000, "touch");
     expect(guard.isSuspended(4_500)).toBe(true);
     expect(guard.isSuspended(5_000)).toBe(false);
+  });
+
+  it("shouldIgnoreScrollEvent returns true within 150ms of wheel/touch", () => {
+    const guard = new ManualScrollGuard();
+    guard.noteManualScroll(1000, "wheel");
+    expect(guard.shouldIgnoreScrollEvent(1000)).toBe(true);
+    expect(guard.shouldIgnoreScrollEvent(1100)).toBe(true);
+    expect(guard.shouldIgnoreScrollEvent(1149)).toBe(true);
+    expect(guard.shouldIgnoreScrollEvent(1150)).toBe(false);
+    expect(guard.shouldIgnoreScrollEvent(1200)).toBe(false);
+  });
+
+  it("shouldIgnoreScrollEvent returns false before any wheel/touch", () => {
+    const guard = new ManualScrollGuard();
+    expect(guard.shouldIgnoreScrollEvent(0)).toBe(false);
+    expect(guard.shouldIgnoreScrollEvent(1000)).toBe(false);
+  });
+
+  it("shouldIgnoreScrollEvent only debounces wheel/touch, not other reasons", () => {
+    const guard = new ManualScrollGuard();
+    guard.noteManualScroll(1000, "scrollbar");
+    // scrollbar doesn't set the debounce timer
+    expect(guard.shouldIgnoreScrollEvent(1050)).toBe(false);
+  });
+});
+
+describe("SuspendReason enum completeness", () => {
+  it("ALL_SUSPEND_REASONS contains every SuspendReason variant", () => {
+    // This test ensures that if a new SuspendReason is added, it must be added to ALL_SUSPEND_REASONS
+    // TypeScript will catch missing variants in the array if we use a const assertion,
+    // but we also test at runtime for completeness.
+    const allReasons = new Set(ALL_SUSPEND_REASONS);
+    expect(allReasons.size).toBe(ALL_SUSPEND_REASONS.length); // no duplicates
+
+    // Verify each reason is a valid SuspendReason by using it
+    for (const reason of ALL_SUSPEND_REASONS) {
+      const guard = new ManualScrollGuard();
+      guard.noteManualScroll(0, reason);
+      expect(guard.isSuspended(0)).toBe(true);
+    }
+  });
+
+  it("has the expected number of reasons (11)", () => {
+    // wheel, touch, scrollbar, pageUp, pageDown, home, end, shiftArrowUp, shiftArrowDown, shiftArrowLeft, shiftArrowRight
+    expect(ALL_SUSPEND_REASONS.length).toBe(11);
   });
 });

@@ -17,7 +17,12 @@ export function scrollTargetFor(rowTop: number, rowHeight: number, viewportHeigh
 }
 
 /** True when any part of the row is outside the visible part of the scroll container. */
-export function rowLeavesView(rowTop: number, rowHeight: number, scrollTop: number, viewportHeight: number): boolean {
+export function rowLeavesView(
+  rowTop: number,
+  rowHeight: number,
+  scrollTop: number,
+  viewportHeight: number,
+): boolean {
   return rowTop < scrollTop || rowTop + rowHeight > scrollTop + viewportHeight;
 }
 
@@ -45,17 +50,61 @@ export function shouldAutoScroll(input: ScrollDecisionInput): boolean {
   );
 }
 
-/** Remembers the last manual scroll (wheel, touch) and reports whether automatic scrolling is paused. */
+/** Reasons that suspend auto-scroll. Single enum, single timer. */
+export type SuspendReason =
+  | "wheel"
+  | "touch"
+  | "scrollbar"
+  | "pageUp"
+  | "pageDown"
+  | "home"
+  | "end"
+  | "shiftArrowUp"
+  | "shiftArrowDown"
+  | "shiftArrowLeft"
+  | "shiftArrowRight";
+
+/** All suspend reasons (for tests to assert completeness). */
+export const ALL_SUSPEND_REASONS: ReadonlyArray<SuspendReason> = [
+  "wheel",
+  "touch",
+  "scrollbar",
+  "pageUp",
+  "pageDown",
+  "home",
+  "end",
+  "shiftArrowUp",
+  "shiftArrowDown",
+  "shiftArrowLeft",
+  "shiftArrowRight",
+] as const;
+
+/** Remembers the last manual scroll and reports whether automatic scrolling is paused. */
 export class ManualScrollGuard {
   private lastManualMs: number | null = null;
+  /** Timestamp of the last wheel/touch event, to debounce scroll events from the browser. */
+  private lastWheelOrTouchMs: number | null = null;
+
+  private static readonly SCROLL_DEBOUNCE_MS = 150;
 
   /** Record a manual scroll at `nowMs` (any monotonic millisecond clock). */
-  noteManualScroll(nowMs: number): void {
+  noteManualScroll(nowMs: number, reason: SuspendReason): void {
     this.lastManualMs = nowMs;
+    if (reason === "wheel" || reason === "touch") {
+      this.lastWheelOrTouchMs = nowMs;
+    }
   }
 
   /** True until {@link MANUAL_SCROLL_PAUSE_MS} have passed since the last manual scroll. */
   isSuspended(nowMs: number): boolean {
     return this.lastManualMs !== null && nowMs - this.lastManualMs < MANUAL_SCROLL_PAUSE_MS;
+  }
+
+  /**
+   * Check if a scroll event should be ignored because it arrived shortly after a wheel/touch event.
+   * Call this before deciding whether a scroll event is a scrollbar drag.
+   */
+  shouldIgnoreScrollEvent(nowMs: number): boolean {
+    return this.lastWheelOrTouchMs !== null && nowMs - this.lastWheelOrTouchMs < ManualScrollGuard.SCROLL_DEBOUNCE_MS;
   }
 }

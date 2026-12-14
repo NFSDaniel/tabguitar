@@ -27,7 +27,11 @@ describe("HelpModal", () => {
 
     screen.getByText(en["help.tip.import"]);
     screen.getByText(en["help.tip.playback"]);
-    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+    // Tips list has 6 items (the ul.help-tips)
+    const tipsList = screen.getByTestId("help-tips-list");
+    expect(tipsList).toBeDefined();
+    const tipItems = tipsList.querySelectorAll("li");
+    expect(tipItems.length).toBe(6);
   });
 
   it("copies the diagnostics text and reports it", async () => {

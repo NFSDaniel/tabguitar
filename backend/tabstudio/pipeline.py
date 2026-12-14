@@ -575,7 +575,11 @@ def _separate_stage(ctx: StageContext) -> None:
 
 def _transcribe_stage(ctx: StageContext) -> None:
     """Transcribe the guitar stem into raw notes."""
-    transcription.transcribe_raw(ctx.song_dir, guitar_source=ctx.opts.guitar_source)
+    transcription.transcribe_raw(
+        ctx.song_dir,
+        guitar_source=ctx.opts.guitar_source,
+        progress=ctx.report,
+    )
 
 
 def _beats_stage(ctx: StageContext) -> None:

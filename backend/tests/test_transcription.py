@@ -169,7 +169,8 @@ def test_temporary_wav_exists_during_predict_and_is_removed_after(
 
     assert record["wav_exists"] is True
     assert record["audio_path"].parent == song
-    assert record["audio_path"].suffix == ".wav"
+    # With chunked transcription, the temp file has a chunk index suffix (e.g., .wav.0)
+    assert record["audio_path"].suffix in (".wav", ".0")
     assert list(song.rglob("*.wav")) == []
     assert list(song.rglob("*.tmp")) == []
 
@@ -447,3 +448,220 @@ def test_auto_picks_the_full_mix_when_the_energy_sits_outside_the_guitar_stems(
 
     assert load_notes_raw_source(song) == "mix"
     assert np.allclose(record["wav_samples"], 0.5, atol=1e-3)
+
+
+# --- Tests for chunked transcription with progress callback (Step 50) ---
+
+
+def _install_fake_predict_chunked(
+    monkeypatch: pytest.MonkeyPatch,
+    events_per_chunk: list[ShortEvents],
+    *,
+    record: dict[str, Any] | None = None,
+) -> None:
+    """Replace basic_pitch.inference.predict with a fake that returns different events per call."""
+    call_count = {"n": 0}
+
+    def fake_predict(audio_path: Path, model_or_model_path: Any, **kwargs: Any) -> Any:
+        idx = call_count["n"]
+        call_count["n"] += 1
+        events = events_per_chunk[idx] if idx < len(events_per_chunk) else []
+        if record is not None:
+            record.setdefault("calls", []).append(
+                {
+                    "audio_path": Path(audio_path),
+                    "args": (audio_path, model_or_model_path),
+                    "kwargs": kwargs,
+                    "events": events,
+                }
+            )
+        return {}, None, events
+
+    monkeypatch.setattr(inference, "predict", fake_predict)
+
+
+def test_transcribe_raw_chunks_and_reports_progress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Chunked transcription calls progress with monotone fractions ending at 1.0."""
+    # Create a song with ~25 s of audio at 44.1 kHz → 2 chunks with default 20 s / 1 s overlap
+    # Chunk 0: ownership [0, 19s), inference window [0, 21s]
+    # Chunk 1: ownership [19s, 25s), inference window [18s, 25s]
+    song = _make_song(tmp_path, guitar=np.zeros(int(25 * SR), dtype=np.float32))
+    # Note at 0.5s absolute → local 0.5s in chunk 0 inference window
+    # Note at 20.5s absolute → local 20.5 - 18 = 2.5s in chunk 1 inference window
+    events_chunk1: ShortEvents = [(0.5, 1.0, 60, 0.8, None)]
+    events_chunk2: ShortEvents = [(2.5, 3.0, 62, 0.7, None)]
+    record: dict[str, Any] = {}
+    _install_fake_predict_chunked(monkeypatch, [events_chunk1, events_chunk2], record=record)
+
+    fractions: list[float] = []
+
+    def progress_cb(frac: float) -> None:
+        fractions.append(frac)
+
+    notes = transcribe_raw(song, guitar_source="guitar", progress=progress_cb)
+
+    # Two chunks → two progress calls, last must be 1.0
+    assert fractions == pytest.approx([0.5, 1.0], rel=1e-6)
+    # Notes from both chunks, shifted by chunk offset
+    assert len(notes) == 2
+    assert notes[0].start == pytest.approx(0.5)
+    assert notes[1].start == pytest.approx(20.5)
+    # Verify predict was called twice
+    assert len(record["calls"]) == 2
+
+
+def test_transcribe_raw_single_chunk_calls_progress_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A file shorter than one chunk still calls progress once with 1.0."""
+    song = _make_song(tmp_path, guitar=np.zeros(int(5 * SR), dtype=np.float32))
+    events: ShortEvents = [(1.0, 1.5, 60, 0.9, None)]
+    record: dict[str, Any] = {}
+    _install_fake_predict_chunked(monkeypatch, [events], record=record)
+
+    fractions: list[float] = []
+
+    def progress_cb(frac: float) -> None:
+        fractions.append(frac)
+
+    notes = transcribe_raw(song, guitar_source="guitar", progress=progress_cb)
+
+    assert fractions == [1.0]
+    assert len(notes) == 1
+    assert notes[0].start == pytest.approx(1.0)
+
+
+def test_transcribe_raw_deduplicates_overlap_notes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A note detected in both chunks' inference windows is kept only once (owning chunk)."""
+    # Create a song with ~25 s of audio → 2 chunks with 1 s overlap
+    # Chunk 0: ownership [0, 19s), inference window [0, 21s]
+    # Chunk 1: ownership [19s, 25s), inference window [18s, 25s]
+    # Note at 19.8s absolute → local 19.8s in chunk 0 inference, local 1.8s in chunk 1 inference
+    # Ownership: 19.8s >= 19s, so chunk 1 owns this onset
+    song = _make_song(tmp_path, guitar=np.zeros(int(25 * SR), dtype=np.float32))
+    events_chunk1: ShortEvents = [(19.8, 20.3, 60, 0.8, None)]
+    events_chunk2: ShortEvents = [(1.8, 2.3, 60, 0.7, None)]  # Same pitch, same absolute onset
+    record: dict[str, Any] = {}
+    _install_fake_predict_chunked(monkeypatch, [events_chunk1, events_chunk2], record=record)
+
+    notes = transcribe_raw(song, guitar_source="guitar")
+
+    # Should keep only one copy, from the owning chunk (chunk 1 for 19.8s)
+    assert len(notes) == 1
+    assert notes[0].start == pytest.approx(19.8)
+    assert notes[0].amplitude == pytest.approx(0.7)  # Owning chunk's amplitude
+
+
+def test_transcribe_raw_deduplicates_same_pitch_class_in_overlap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Notes with same pitch class (midi % 12) in overlap are deduplicated."""
+    # Chunk 0: ownership [0, 19s), inference window [0, 21s]
+    # Chunk 1: ownership [19s, 25s), inference window [18s, 25s]
+    # Overlap region for ownership: 19-20s absolute
+    song = _make_song(tmp_path, guitar=np.zeros(int(25 * SR), dtype=np.float32))
+    # MIDI 60 (C4) and MIDI 72 (C5) have same pitch class (0)
+    # Note at 19.5s absolute → local 19.5s in chunk 0 inference window
+    # Note at 19.5s absolute → local 19.5 - 18 = 1.5s in chunk 1 inference window
+    events_chunk1: ShortEvents = [(19.5, 20.0, 60, 0.8, None)]
+    events_chunk2: ShortEvents = [
+        (1.5, 2.0, 72, 0.7, None)
+    ]  # Same pitch class, same absolute onset
+    record: dict[str, Any] = {}
+    _install_fake_predict_chunked(monkeypatch, [events_chunk1, events_chunk2], record=record)
+
+    notes = transcribe_raw(song, guitar_source="guitar")
+
+    # Should keep only one copy, from the owning chunk (chunk 1 for 19.5s)
+    assert len(notes) == 1
+    assert notes[0].midi == 72  # Owning chunk's MIDI
+    assert notes[0].start == pytest.approx(19.5)
+
+
+def test_transcribe_raw_keeps_distinct_notes_in_overlap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Notes with different onsets in different ownership regions are both kept."""
+    # Chunk 0: ownership [0, 19s), inference window [0, 21s]
+    # Chunk 1: ownership [19s, 25s), inference window [18s, 25s]
+    song = _make_song(tmp_path, guitar=np.zeros(int(25 * SR), dtype=np.float32))
+    # Note at 18.5s absolute → local 18.5s in chunk 0 inference, local 0.5s in chunk 1 inference
+    #   Ownership: 18.5s < 19s, so chunk 0 owns this
+    # Note at 20.5s absolute → local 20.5s in chunk 0 inference, local 2.5s in chunk 1 inference
+    #   Ownership: 20.5s >= 19s, so chunk 1 owns this
+    # Both chunks' inference windows cover both times, so provide both notes in both chunks
+    events_chunk1: ShortEvents = [(18.5, 19.0, 60, 0.8, None), (20.5, 21.0, 62, 0.7, None)]
+    events_chunk2: ShortEvents = [(0.5, 1.0, 60, 0.6, None), (2.5, 3.0, 62, 0.9, None)]
+    record: dict[str, Any] = {}
+    _install_fake_predict_chunked(monkeypatch, [events_chunk1, events_chunk2], record=record)
+
+    notes = transcribe_raw(song, guitar_source="guitar")
+
+    # Both notes should be kept, each from its owning chunk
+    assert len(notes) == 2
+    midis = {n.midi for n in notes}
+    assert midis == {60, 62}
+    # Check they have the owning chunk's amplitude
+    for note in notes:
+        if note.midi == 60:
+            assert note.amplitude == pytest.approx(0.8)  # chunk 0's amplitude
+            assert note.start == pytest.approx(18.5)
+        else:
+            assert note.amplitude == pytest.approx(0.9)  # chunk 1's amplitude
+            assert note.start == pytest.approx(20.5)
+
+
+def test_transcribe_raw_notes_sorted_by_start_midi_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Output notes are sorted by (start, midi, end) regardless of chunk order."""
+    # Chunk 0: ownership [0, 19s), inference window [0, 21s]
+    # Chunk 1: ownership [19s, 25s), inference window [18s, 25s]
+    song = _make_song(tmp_path, guitar=np.zeros(int(25 * SR), dtype=np.float32))
+    # Note at 20.5s absolute (owned by chunk 1) - appears in both inference windows
+    # Note at 19.5s absolute (owned by chunk 1) - appears in both inference windows
+    events_chunk1: ShortEvents = [(20.5, 21.0, 64, 0.8, None), (19.5, 20.0, 60, 0.7, None)]
+    events_chunk2: ShortEvents = [(2.5, 3.0, 64, 0.6, None), (1.5, 2.0, 60, 0.9, None)]
+    record: dict[str, Any] = {}
+    _install_fake_predict_chunked(monkeypatch, [events_chunk1, events_chunk2], record=record)
+
+    notes = transcribe_raw(song, guitar_source="guitar")
+
+    # Both notes owned by chunk 1
+    assert len(notes) == 2
+    # Earlier note (19.5) should come first
+    assert notes[0].start == pytest.approx(19.5)
+    assert notes[0].midi == 60
+    assert notes[1].start == pytest.approx(20.5)
+    assert notes[1].midi == 64
+
+
+def test_transcribe_raw_thresholds_and_min_note_length_per_chunk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Thresholds and minimum_note_length are passed to each chunk's predict call."""
+    # Chunk 0: ownership [0, 19s), inference window [0, 21s]
+    # Chunk 1: ownership [19s, 25s), inference window [18s, 25s]
+    song = _make_song(tmp_path, guitar=np.zeros(int(25 * SR), dtype=np.float32))
+    events_chunk1: ShortEvents = [(0.5, 1.0, 60, 0.8, None)]
+    events_chunk2: ShortEvents = [(2.5, 3.0, 62, 0.7, None)]
+    record: dict[str, Any] = {}
+    _install_fake_predict_chunked(monkeypatch, [events_chunk1, events_chunk2], record=record)
+
+    transcribe_raw(
+        song,
+        guitar_source="guitar",
+        onset_threshold=0.6,
+        frame_threshold=0.3,
+    )
+
+    # Both calls should receive the custom thresholds
+    for call in record["calls"]:
+        assert call["kwargs"]["onset_threshold"] == 0.6
+        assert call["kwargs"]["frame_threshold"] == 0.3
+        assert call["kwargs"]["minimum_note_length"] == MIN_NOTE_LENGTH_MS
+        assert call["kwargs"]["melodia_trick"] is True

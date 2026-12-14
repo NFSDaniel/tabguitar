@@ -82,7 +82,7 @@ export const en = {
   "import.dialogFailed": "The file dialog could not be opened.",
   "import.stage.decode": "Reading the audio file",
   "import.stage.separate": "Separating the instruments",
-  "import.stage.transcribe_raw": "Transcribing the guitar",
+  "import.stage.transcribe_raw": "Transcribing the guitar (this can take a few minutes)",
   "import.stage.beats": "Finding the beats",
   "import.stage.build_song": "Building the song",
   "import.error.input_not_found": "The audio file could not be found. Check that it still exists, then import it again.",

@@ -515,6 +515,47 @@ def test_overall_progress_counts_skipped_stages(data_root: Path, source: Path) -
     assert progress[0]["overall"] == pytest.approx(0.37)
 
 
+def test_transcribe_raw_progress_wired_to_overall(data_root: Path, source: Path) -> None:
+    """transcribe_raw stage reports progress that fills its 15% weight and overall reaches 1.0."""
+
+    # Use a fake transcribe_raw that reports progress fractions
+    def fake_transcribe(ctx: StageContext) -> None:
+        # Simulate 3 chunks → fractions 1/3, 2/3, 1.0
+        ctx.report(1 / 3)
+        ctx.report(2 / 3)
+        ctx.report(1.0)
+        _write_outputs(ctx.song_dir, "transcribe_raw")
+
+    stages = _fake_stages([])
+    stages["transcribe_raw"] = fake_transcribe
+
+    _, messages = _run(source, PipelineOptions(), stages)
+
+    # Find progress messages for transcribe_raw stage
+    transcribe_progress = [
+        m for m in messages if m["type"] == "progress" and m["stage"] == "transcribe_raw"
+    ]
+    assert len(transcribe_progress) == 3
+    # Fractions should be 1/3, 2/3, 1.0
+    fractions = [m["fraction"] for m in transcribe_progress]
+    assert fractions == pytest.approx([1 / 3, 2 / 3, 1.0])
+
+    # Overall progress: completed before transcribe_raw = 0.02 + 0.70 = 0.72
+    # transcribe_raw weight = 0.15
+    # overall = 0.72 + 0.15 * fraction
+    overalls = [m["overall"] for m in transcribe_progress]
+    expected_overalls = [0.72 + 0.15 * f for f in fractions]
+    assert overalls == pytest.approx(expected_overalls)
+
+    # Final overall should reach 1.0 after build_song (0.72 + 0.15 + 0.10 + 0.03 = 1.0)
+    done_msg = next(m for m in messages if m["type"] == "done")
+    assert done_msg["song_id"] == file_song_id(source)
+
+    # Ensure no overall exceeds 1.0
+    all_overalls = [m["overall"] for m in messages if m["type"] == "progress"]
+    assert all(o <= 1.0 + 1e-9 for o in all_overalls)
+
+
 CACHED_OUTPUT_CASES = [
     (stage, relative) for stage in CACHED_STAGES for relative in STAGE_OUTPUTS[stage]
 ]

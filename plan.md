@@ -9,7 +9,7 @@
 
 Cei 42 de pași rămân specificația (§5). Din 2026-12-12 **execuția se face pe faze**, nu pe micro-pași: un constructor Haiku primește o fază întreagă (pașii care ating același modul), orchestratorul verifică faza (diff + poarta G1–G8 prin comenzi reale) și se oprește pentru acordul utilizatorului înainte de faza următoare. Pașii marcați „Sonnet” în §5 (investigativi) pot fi preluați de orchestrator în cadrul fazei.
 
-**Starea la auditul din 2026-12-12:** pașii 1–27 făcuți și comiși (`c867795`); Pasul 22 doar partea (a) sintetică; Pasul 28 (motorul audio) scris și verificat la audit (bancul offline trece), comis cu Faza A. Din 2026-12-12 fazele rulează autonom (C → D → 40–41), cu commit local după fiecare poartă trecută; B, 39 și 42 cer utilizatorul.
+**Starea la auditul din 2026-12-12:** pașii 1–27 făcuți și comiși (`c867795`); Pasul 22 doar partea (a) sintetică; Pasul 28 (motorul audio) scris și verificat la audit (bancul offline trece), comis cu Faza A. Din 2026-12-12 fazele rulează autonom (C → D → 40–41), cu commit local după fiecare poartă trecută; B, 39 și 42 cer utilizatorul. Din 2026-12-14, după evaluarea GuitarSet, ordinea de lucru e **F → G → H → I** (calitate, apoi fluxuri, fiabilitate și documentație), aprobată de utilizator.
 
 | Faza | Pași | Module / fișiere | Punct de verificare (pe lângă G1–G8) | Cine |
 |---|---|---|---|---|
@@ -18,8 +18,12 @@ Cei 42 de pași rămân specificația (§5). Din 2026-12-12 **execuția se face 
 | **C. Fluxuri de utilizare** | 33, 34, 35, 36 | `frontend/src/components/` (modale Import, Melodiile mele, Setări, Ajutor), `src/api/client.ts`; backend doar aditiv (ex. endpoint de diagnostic în `server.py`) | vitest pe reduceri/formatări; import real end-to-end prin SSE în browser; export `.gp` deschis din nou în alphaTab | Haiku |
 | **D. Împachetare** | 37, 38 | `packaging/tabstudio.spec`, `packaging/installer.iss`, `scripts/build.ps1` | `dist` rulează local cap-coadă; installer construit, dimensiune notată | orchestrator / Sonnet |
 | **E. Lansare** | 39, 40, 41, 42 | `docs/`, `README.md`, `THIRD_PARTY_NOTICES.md`, `docs/release-checklist.md` | Sandbox offline + PC-ul prietenului (utilizatorul); docs EN aprobate înainte de RO; tag și release doar cu acordul utilizatorului | Haiku (texte) + utilizatorul |
+| **F. Calitatea TAB-ului** (din 2026-12-14, prioritatea 1) | 43, 44, 45, 46 | `scripts/evaluate_guitarset.py`, `tests/support/guitarset.py`, `beats.py`, `pipeline.py`, `cleanup.py`, `transcription.py`, `guitar_presence.py`, `fretboard.py`, `docs/evaluation.md` | cifrele din poarta fiecărui pas (reglaj pe train, raportare pe holdout) față de baseline-ul din `docs/evaluation.md`; un prag care nu e atins se raportează, nu se coboară | Haiku + orchestrator |
+| **G. Fluxuri de utilizare** (47–50) | 47, 48, 49, 50 | `frontend/src/components/`, `src/player/`, `src/sync/autoScroll.ts`, `src/tab/` (scroll), `src/api/client.ts`, `src/i18n/en.ts`; backend aditiv (`server.py`, `jobs.py`) | vitest; import real prin SSE în browser; restaurarea poziției și a vitezei la redeschidere; Reprocess din cache; auto-scroll și scurtături | Haiku |
+| **H. Fiabilitate** (51–53) | 51, 52, 53 | `jobs.py`, `server.py`, `library.py`, `pyproject.toml`, `pytest.ini`/config pytest | teste reale: procese rămase după anulare (Windows), header-e pe răspunsurile 400, `pytest` din rădăcină fără avertismente | Haiku + orchestrator |
+| **I. Documentație** (54) | 54 | `plan.md` §4, `progress.md` | §4 reflectă codul real; nimic din „Probleme cunoscute” care nu mai e adevărat | Haiku (texte) + orchestrator |
 
-Paralelism: B poate rula în paralel cu C (fișiere independente). D depinde de C (frontend-ul final intră în `dist`), E depinde de D.
+Paralelism: B poate rula în paralel cu C (fișiere independente). D depinde de C (frontend-ul final intră în `dist`), E depinde de D. F, G, H și I se fac **după** Faza E, în ordinea F → G → H → I, cu maximum 2 constructori în paralel. F depinde de evaluarea din Pasul 22 (b).
 
 ---
 
@@ -902,6 +906,183 @@ Format: **Executant** · **Obiectiv** · **Creează/modifică** · **Context de 
 #### Pasul 42: Release v0.1.0
 - **Executant:** orchestratorul + utilizatorul (publicarea o face sau o aprobă utilizatorul).
 - **Specificație:** tag-ul `v0.1.0`, un GitHub Release cu `TabStudio-Setup-0.1.0.exe` + `SHA256SUMS.txt` și note de lansare.
+
+---
+
+### Faza F: Calitatea TAB-ului (43–46)
+
+> Prioritatea 1 din 2026-12-14, după evaluarea GuitarSet (baseline în `docs/evaluation.md`). Regula fazei: **reglajul se face doar pe train, holdout-ul se atinge o singură dată, la raportare.** Dacă o cifră nu atinge ținta, se raportează cifra reală și se propune pasul următor; pragul **nu** se coboară ca să treacă.
+
+#### Pasul 43: Banc de reglaj train/holdout
+- **Executant:** Haiku (scriptul); orchestratorul verifică diff-ul și rulează poarta.
+- **Obiectiv:** un split determinist care face reglajul verificabil și imposibil de „vrăjit” pe holdout.
+- **Creează/modifică:** `scripts/evaluate_guitarset.py` (`--tune`, `--split`, `--split-seed`), `backend/tests/support/guitarset.py` (split determinist), `backend/tests/test_guitarset_support.py`, `docs/evaluation.md` (secțiunea „Tuning protocol”).
+- **Context de citit:** `scripts/evaluate_guitarset.py`, `backend/tests/support/guitarset.py`, `backend/tests/test_guitarset_support.py`, secțiunea GuitarSet din `docs/evaluation.md`.
+- **Specificație:**
+  - split determinist 50/50 pe cele 30 de fragmente din `select_subset`, cu echilibru pe `kind` (comp/solo) și pe jucător; cheia de sortare e id-ul fragmentului, nu ordinea din filesystem;
+  - `--tune` caută parametri **doar** pe train (candidat → metrici → următorul candidat), iar la final raportează o singură dată holdout-ul; ieșirea JSON conține cheile `train` și `holdout`;
+  - fără `--tune`, comportamentul actual rămâne (toate cele 30, ca baseline de regresie);
+  - `docs/evaluation.md` capătă secțiunea „Tuning protocol” (split, seed, ce se reglează, ce nu are voie să atingă holdout-ul) și tabelul train/holdout.
+- **Teste:**
+  - split identic la două rulări și independent de ordinea listării folderului;
+  - niciun fragment nu apare în ambele jumătăți; ambele au comp și solo;
+  - `--tune` nu citește holdout-ul în bucla de căutare (holdout fals care aruncă dacă e atins).
+- **Poarta:** valorile actuale se regenerează la ±0,01 față de tabelul din `docs/evaluation.md`; holdout-ul nu e atins de reglaj; secțiunea „Tuning protocol” există.
+- **În afara pasului:** orice schimbare de algoritm (pașii 44–46).
+
+#### Pasul 44: Tempo și downbeat
+- **Executant:** Haiku; Sonnet verifică algoritmul (scorul și alegerea grilei).
+- **Obiectiv:** tempo ales după un scor muzical (nu după plauzibilitate), downbeat confirmat din armonie.
+- **Creează/modifică:** `backend/tabstudio/beats.py`, `backend/tabstudio/pipeline.py`, `backend/tests/test_beats.py`, `backend/tests/test_pipeline.py` (doar testele atinse).
+- **Context de citit:** `backend/tabstudio/beats.py`, `backend/tabstudio/pipeline.py` (doar `_build_song_stage` și apelul din etapa `beats`), `backend/tests/test_beats.py`, secțiunea GuitarSet din `docs/evaluation.md`, §4.4 (invariantele 2–4).
+- **Specificație:**
+  - candidați de tempo ×0,5 / ×1 / ×2 din bătăile tracker-ului, plus grila constantă (tempo median);
+  - scor per candidat din (a) cât din onesturile de note cad pe grilă și (b) câte schimbări de acord cad pe downbeat; alegerea între grila tracker-ului și cea constantă se face după scor, cu o marjă minimă ca să nu oscileze;
+  - downbeat-urile se confirmă/mută din schimbările de armonie (croma basului, `bass_track`); dacă dovada lipsește, rămân cele ale tracker-ului;
+  - `analysis/beats.json` rămâne ieșirea brută a tracker-ului; logica nouă e pură și testabilă (fără audio în teste).
+- **Teste:** pe bătăi sintetice cu tempo dublu/înjumățat se alege ×1; o schimbare de acord pe offbeat nu mută downbeat-ul; comp (acompaniament regulat) nu regresează.
+- **Poarta:** beat F solo ≥ 0,75 (de la 0,5872); eroare tempo ≤ 5% (de la 14,67%); comp nu scade sub 0,97 (de la 0,9814); fixture-urile sintetice din `backend/tests/test_quality_regression.py` nu scad.
+- **În afara pasului:** cleanup, fretboard, schimbarea formatului `beats.json`.
+
+#### Pasul 45: Note și sursa de transcriere
+- **Executant:** Haiku; Sonnet verifică regula `auto`.
+- **Obiectiv:** mai puține note false și o alegere `auto` calibrată pe date, fără să strice fragmentele bune.
+- **Creează/modifică:** `backend/tabstudio/cleanup.py` (`CleanupParams`), `backend/tabstudio/transcription.py` (pragurile Basic Pitch), `backend/tabstudio/guitar_presence.py` (`WEAK_RATIO`), testele lor.
+- **Context de citit:** `backend/tabstudio/cleanup.py` (doar `CleanupParams` și `clean_notes`), `backend/tabstudio/transcription.py` (doar constantele și `transcribe_raw`), `backend/tabstudio/guitar_presence.py` (doar `WEAK_RATIO` și `resolve_guitar_source`), secțiunea GuitarSet din `docs/evaluation.md`.
+- **Specificație:**
+  - valorile noi (praguri de cleanup, `ONSET_THRESHOLD`/`FRAME_THRESHOLD`, `WEAK_RATIO`) se caută **doar pe train** prin `--tune`; se fixează în cod, cu valorile vechi în docstring;
+  - regula `auto` (`resolve_guitar_source`) se calibrează pe train pe melodiile din GuitarSet plus melodiile reale existente; pragul „chitară slabă” devine o valoare calibrată, nu provizorie;
+  - orice schimbare de algoritm într-o etapă scumpă (`transcribe_raw`) crește `STAGE_VERSION`;
+  - niciun fragment nu are voie să scadă cu mai mult de 0,03 față de baseline.
+- **Teste:** un fragment curat rămâne curat; pragul `auto` e testat pe valori de RMS simulate (chitară tare/slabă/absentă); `CleanupParams` nou e folosit implicit.
+- **Poarta:** F1 note ≥ 0,70 (de la 0,6228); niciun fragment nu scade cu > 0,03; cleanup nu mai strică mai mult de 1/30 de fragmente (azi 3/30).
+- **În afara pasului:** fretboard, beat tracking.
+
+#### Pasul 46: Fretboard
+- **Executant:** Haiku; Sonnet verifică algoritmul.
+- **Obiectiv:** poziția aleasă să semene cu ce ar cânta un chitarist: aceeași coardă în frază, poziție de mână, ancorare pe bas.
+- **Creează/modifică:** `backend/tabstudio/fretboard.py`, `backend/tabstudio/quantize.py` (doar dacă e nevoie de informația de frază), testele lor.
+- **Context de citit:** `backend/tabstudio/fretboard.py`, `backend/tests/test_fretboard.py`, `backend/tabstudio/quantize.py` (doar `QMeasure`/`QEvent`), secțiunea GuitarSet din `docs/evaluation.md`.
+- **Specificație:**
+  - cost nou „continuitatea corzii” (aceeași coardă ca la nota precedentă din frază e mai ieftină) și prior de poziție a mâinii în locul „fret cât mai mic”;
+  - ancorare pe bas: nota cea mai joasă ține rădăcina pe coarda pe care o folosește basul;
+  - ponderile (`FretCost`) se reglează pe train prin `--tune`, nu pe holdout;
+  - `validate()` trece pe ieșire; niciun acord nu devine imposibil.
+- **Teste:** un riff repetat rămâne pe aceeași poziție; pentatonica în poziția 0 nu sare pe gât; E5/A5 rămân 0-2-2; un pasaj cu bas ancorat alege rădăcina pe coarda basului.
+- **Poarta:** coardă/tastă ≥ 0,55 pe flux complet și ≥ 0,65 cu note perfecte (de la 0,3041 / 0,4378).
+- **În afara pasului:** model învățat (TabCNN/FretNet), editor de TAB.
+
+---
+
+### Faza G: Fluxuri de utilizare (47–50)
+
+#### Pasul 47: Salvare/restaurare poziție și viteză
+- **Executant:** Haiku.
+- **Obiectiv:** melodia se redeschide exact de unde a rămas, la viteza la care a rămas.
+- **Creează/modifică:** `frontend/src/player/usePlayer.ts`, `frontend/src/components/TabArea.tsx` (sau `App.tsx`), `frontend/src/api/client.ts` (`patchSong`), testele lor.
+- **Context de citit:** `frontend/src/player/usePlayer.ts`, `frontend/src/api/client.ts`, `backend/tabstudio/server.py` (doar `PATCH /api/songs/{id}`), §4.6.
+- **Specificație:**
+  - PATCH trimis la pauză, la schimbarea vitezei (debounce ~1 s) și la închiderea ferestrei / schimbarea melodiei (`visibilitychange`, `pagehide`, `beforeunload` — fără `await` blocant);
+  - la deschidere, `last_position_sec` și `last_speed` se aplică înainte de primul Play; un `last_speed` invalid cade pe 1x; poziția se limitează la durata melodiei;
+  - erorile de rețea nu blochează redarea (best effort, logate o singură dată).
+- **Teste:** reducer/hook cu API fals: pauză → PATCH cu poziția; viteză → PATCH cu viteza; deschidere → seek la poziția salvată; poziție peste durată → limitată.
+- **Poarta:** vitest, typecheck, lint, build; verificat real în browser pe serverul Python: pauză, închidere, redeschidere → aceeași poziție și viteză.
+- **În afara pasului:** persistarea în afara `library.db` (Pasul 52).
+
+#### Pasul 48: Reprocess din „Melodiile mele”
+- **Executant:** Haiku.
+- **Obiectiv:** o melodie importată se poate reface cu altă sursă de chitară sau alt acordaj, din cache, fără re-separare; melodiile vechi primesc `guitar_presence.json`.
+- **Creează/modifică:** `backend/tabstudio/server.py` (endpoint aditiv `POST /api/songs/{id}/reprocess`), `frontend/src/components/LibraryModal.tsx`, `frontend/src/api/client.ts`, `frontend/src/i18n/en.ts`, testele lor.
+- **Context de citit:** `backend/tabstudio/server.py` (doar rutele `/api/songs` și `/api/import`), `backend/tabstudio/jobs.py` (doar `ImportJob`/`ImportOptions`), `frontend/src/components/LibraryModal.tsx`, `frontend/src/api/client.ts`, §4.5, §4.6.
+- **Specificație:**
+  - corp `{tuning?, guitar_source?}` → `{job_id}`; 404 dacă melodia lipsește, 409 dacă rulează deja un job; calea de intrare vine din `input.json` (`library/<id>/`), niciodată din UI;
+  - folosește același `JobManager` și același flux SSE, deci progresul se vede ca la import;
+  - la final, dacă `analysis/guitar_presence.json` lipsește (melodii vechi), se generează la `build_song` (pasul deja există; se verifică pe o melodie veche simulată);
+  - buton „Reprocess” în fiecare rând din „Melodiile mele”, cu modal mic de opțiuni (acordaj, sursă) și confirmare.
+- **Teste:** backend: 404/409/200 + corpul validat; frontend: butonul trimite opțiunile și deschide progresul.
+- **Poarta:** pytest + vitest verzi; verificat real: o melodie din cache se reface cu `guitar+other` și produce `song.json` valid, fără re-separare (durata totală mică).
+- **În afara pasului:** ștergerea/redenumirea, reimportul din fișier.
+
+#### Pasul 49: Auto-scroll complet
+- **Executant:** Haiku.
+- **Obiectiv:** auto-scroll-ul nu se mai blochează greșit, iar utilizatorul are control complet din tastatură.
+- **Creează/modifică:** `frontend/src/sync/autoScroll.ts`, `frontend/src/components/TabArea.tsx`, `frontend/src/components/HelpModal.tsx`, `frontend/src/lib/transportKeys.ts`, `frontend/src/i18n/en.ts`, testele lor.
+- **Context de citit:** `frontend/src/sync/autoScroll.ts`, `frontend/src/lib/transportKeys.ts`, `frontend/src/components/HelpModal.tsx`, §4.7 (regula auto-scroll).
+- **Specificație:**
+  - suspendarea auto-scroll-ului se face și la bara de scroll trasă și la tastele de navigare (PageUp/PageDown, Home/End, săgeți cu Shift), cu aceeași fereastră de 3 s;
+  - scurtăturile noi sunt listate în Ajutor (Space, `[`, `]`, săgeți de seek, Escape);
+  - fără cod mort: regulile existente de wheel/touch rămân.
+- **Teste:** unitare pentru detectarea motivului de suspendare și pentru lista de scurtături.
+- **Poarta:** vitest, typecheck, lint; verificat real în browser: tras bara de scroll suspendă 3 s, apoi auto-scroll revine; PageDown face același lucru.
+
+#### Pasul 50: Progres real în transcriere
+- **Executant:** Haiku.
+- **Obiectiv:** bara de progres se mișcă în timpul transcrierii, nu stă pe loc.
+- **Creează/modifică:** `backend/tabstudio/transcription.py` (bucăți cu suprapunere + callback), `backend/tabstudio/pipeline.py` (legarea callback-ului la `emit`), `frontend/src/i18n/en.ts` (mesajul „This can take a few minutes”), testele lor.
+- **Context de citit:** `backend/tabstudio/transcription.py`, `backend/tabstudio/pipeline.py` (doar etapa `transcribe_raw`), §4.3 (ponderile de progres), §4.5.
+- **Specificație:**
+  - transcrierea rulează pe bucăți (ex. 20 s cu 1 s suprapunere), notele de la margini se dedup, iar după fiecare bucată se apelează un `progress(fraction)`; fracția intră în cele 15% ale etapei `transcribe_raw`;
+  - fără schimbarea formatului `notes_raw.json`; `STAGE_VERSION` crește;
+  - UI: textul modalului de progres spune explicit că poate dura câteva minute (apare pentru import și reprocess).
+- **Teste:** cu un predictor fals pe bucăți se verifică fracțiile monotone 0→1 și dedup-ul de suprapunere; pe fixture-ul slow, numărul de note rămâne în aceeași marjă.
+- **Poarta:** pytest (inclusiv slow) + vitest; progresul ajunge la 1,0; pe un fragment real de 20 s se vede mișcarea în UI.
+
+---
+
+### Faza H: Fiabilitate (51–53)
+
+#### Pasul 51: Job Object și lock unic
+- **Executant:** Haiku; orchestratorul verifică pe Windows (dacă nu e disponibil, testul se sare justificat).
+- **Obiectiv:** anularea ucide tot arborele worker-ului, iar importul și ștergerea nu mai pot concura.
+- **Creează/modifică:** `backend/tabstudio/jobs.py`, `backend/tabstudio/library.py` (doar lock-ul), `backend/tabstudio/server.py` (doar `DELETE` și `POST /api/import`), testele lor.
+- **Context de citit:** `backend/tabstudio/jobs.py`, `backend/tabstudio/library.py` (doar `_LOCK` și `delete`), `backend/tabstudio/server.py` (doar `DELETE /api/songs/{id}` și `POST /api/import`).
+- **Specificație:**
+  - pe Windows, worker-ul se pornește într-un Job Object cu `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; anularea închide handle-ul și ucide tot arborele, inclusiv nepoții; pe celelalte sisteme rămâne comportamentul actual (proces group);
+  - un singur lock (același obiect) acoperă `is_busy()` + pornirea jobului + `DELETE`, astfel încât un `DELETE` în timpul importului să dea 409, nu să corupă;
+  - fără ctypes în codul portabil (izolat într-un modul/funcție cu `sys.platform`).
+- **Teste:** pe Windows: un worker fals care pornește un nepot și apoi e anulat → niciun proces rămas; concurență `DELETE` + import → 409; pe macOS/Linux testele specifice Windows sunt marcate `skipif` justificat.
+- **Poarta:** pytest verde; testul de concurență rulează de 20 de ori fără eșec; pe Windows (dacă există mașină) verificarea reală a nepoților.
+
+#### Pasul 52: Header-e pe 400, stare de redare durabilă
+- **Executant:** Haiku.
+- **Obiectiv:** niciun răspuns nu pleacă fără header-ele de securitate; poziția și viteza supraviețuiesc și ștergerii `library.db`.
+- **Creează/modifică:** `backend/tabstudio/server.py`, `backend/tabstudio/library.py`, `backend/tests/test_server.py`, `backend/tests/test_library.py`.
+- **Context de citit:** `backend/tabstudio/server.py` (middleware-ul și `start_server`), `backend/tabstudio/library.py` (`rebuild_index`, `update`), §4.6 (secțiunea Securitate).
+- **Specificație:**
+  - răspunsurile 400 generate de uvicorn înainte de middleware (Host invalid, request line prost) primesc COOP/COEP/CORP/nosniff — printr-un `Server`/protocol wrapper la nivel de socket sau prin filtru de răspuns documentat în ADR-0005;
+  - `last_position_sec`/`last_speed` se scriu și într-un fișier mic per melodie (ex. `playback.json` în folderul melodiei, scriere atomică), citit la `rebuild_index` și la `register`; `library.db` rămâne cache-ul rapid;
+  - contractul `PATCH`/`GET /api/songs` nu se schimbă.
+- **Teste:** un request cu Host invalid primește header-ele; după ștergerea `library.db` și `rebuild_index`, poziția și viteza sunt aceleași; fișier corupt → valorile implicite.
+- **Poarta:** pytest verde; verificat real pe serverul pornit: `curl` cu Host greșit arată header-ele; ștergerea `library.db` + rebuild păstrează poziția.
+
+#### Pasul 53: Config pytest și PyInstaller fixat
+- **Executant:** Haiku.
+- **Obiectiv:** comenzile din orice folder se comportă la fel, fără avertismente; build-ul e reproductibil din lockfile.
+- **Creează/modifică:** `backend/pyproject.toml` (grupul `packaging` și `[tool.pytest.ini_options]`), `pytest.ini` sau `pyproject.toml` din rădăcină (dacă e nevoie), `scripts/build.ps1`, `backend/uv.lock`.
+- **Context de citit:** `backend/pyproject.toml`, `scripts/build.ps1`, §0.2 (verificarea de pornire).
+- **Specificație:** `pytest` din rădăcină și din `backend/` găsește aceeași colecție și nu mai dă `PytestUnknownMarkWarning`; PyInstaller intră pinuit (`==6.22.3`) într-un grup `packaging` din `pyproject.toml`, iar `build.ps1` îl ia din grup (nu din `uv run --with`).
+- **Teste:** `pytest -q --collect-only` din rădăcină și din `backend/` → același număr de teste, zero avertismente de marker.
+- **Poarta:** ambele comenzi curate; `uv lock --check` OK; `build.ps1` conține versiunea pinuită.
+
+---
+
+### Faza I: Documentație (54)
+
+#### Pasul 54: Sincronizarea planului cu realitatea
+- **Executant:** Haiku (texte) + orchestratorul (verdict).
+- **Obiectiv:** `plan.md` §4 să descrie codul care există, iar „Probleme cunoscute” din `progress.md` să conțină doar ce mai e adevărat.
+- **Creează/modifică:** `plan.md` (§4.1, §4.6, §4.7), `progress.md`.
+- **Context de citit:** `plan.md` §4, `progress.md` (doar „Probleme cunoscute”), `backend/tabstudio/server.py` (doar rutele și middleware-ul).
+- **Specificație:**
+  - §4.6: `/api/diagnostics`, Range pe `/media`, `Host localhost:<port>`, endpoint-ul de reprocess din Pasul 48, `GET /api/guitar-presence` dacă există;
+  - sursa de transcriere `mix` e în §4.3 (deja adăugată) și se verifică formularea;
+  - §4.1 primește fișierele lipsă: `docs/07-macbook-ro.md`, `tests/support/guitarset.py`, `tests/support/processes.py`, `scripts/evaluate_guitarset.py`, `guitar_presence.py`, `bass_track.py`, `settings.py`;
+  - linia 12 („Starea la auditul din 2026-12-12”) e depășită: se rescrie ca o propoziție despre starea curentă, iar istoricul rămâne în `progress.md`;
+  - linia din §1 care spune 3–20 de minute se verifică pe cifrele măsurate;
+  - licența repo-ului: MIT, confirmat de utilizator;
+  - „Probleme cunoscute” din `progress.md`: se șterg intrările închise (marker `slow`, `torch_cpu.dll`, PyInstaller, header-ele 400, Job Object, stare de redare) și rămân doar cele reale;
+  - **NU** se atinge captura `TODO-SCREENSHOT` din README: se cere poza utilizatorului.
+- **Poarta:** fiecare afirmație din §4 e verificabilă cu o comandă sau un fișier existent; `progress.md` sub ~300 de rânduri; diferența față de cod e zero pe rutele API.
 
 ---
 

@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 import pytest
 from tests.support.guitarset import (
+    TUNING_HEADING,
     GuitarSetExcerpt,
     GuitarSetNote,
     excerpt_parts,
     parse_annotation,
     render_section,
+    render_tuning_section,
     replace_doc_section,
+    require_wired_params,
     select_subset,
+    split_excerpts,
     tempo_error_pct,
     truth_groups,
+    tune_on_train,
 )
 
 _STYLES = [
@@ -226,3 +232,128 @@ def test_replace_doc_section_keeps_later_sections() -> None:
     assert "new text" in updated
     assert "## Real songs" in updated
     assert "## Synthetic" in updated
+
+
+def test_replace_doc_section_appends_missing_heading() -> None:
+    updated = replace_doc_section(
+        "## Real songs\n\nkeep\n", "## Tuning protocol\n\nnew\n\n", heading=TUNING_HEADING
+    )
+    assert updated.startswith("## Real songs")
+    assert updated.endswith("## Tuning protocol\n\nnew\n\n")
+
+
+def _split_names() -> list[str]:
+    return select_subset(_all_names(), limit=30)
+
+
+def test_split_is_identical_across_runs_and_input_order() -> None:
+    names = _split_names()
+    first = split_excerpts(names)
+    assert split_excerpts(names) == first
+    assert split_excerpts(list(reversed(names))) == first
+    shuffled = list(names)
+    random.Random(7).shuffle(shuffled)
+    assert split_excerpts(shuffled) == first
+
+
+def test_split_depends_on_seed() -> None:
+    names = _split_names()
+    assert split_excerpts(names, seed=1) != split_excerpts(names, seed=2)
+
+
+def test_split_halves_are_disjoint_and_cover_all_excerpts() -> None:
+    names = _split_names()
+    halves = split_excerpts(names)
+    assert set(halves["train"]).isdisjoint(halves["holdout"])
+    assert sorted(halves["train"] + halves["holdout"]) == sorted(names)
+    assert len(halves["train"]) == len(halves["holdout"]) == 15
+
+
+def test_split_halves_contain_comp_and_solo() -> None:
+    halves = split_excerpts(_split_names())
+    for half in halves.values():
+        assert {excerpt_parts(name)[2] for name in half} == set(_KINDS)
+
+
+def test_split_balances_every_kind_and_player_cell() -> None:
+    halves = split_excerpts(_split_names())
+    for kind in _KINDS:
+        for player in range(6):
+            cell = f"{player:02d}"
+            counts = [
+                sum(1 for name in half if excerpt_parts(name)[::2] == (cell, kind))
+                for half in halves.values()
+            ]
+            assert abs(counts[0] - counts[1]) <= 1
+
+
+def test_tune_on_train_never_touches_holdout_inside_the_loop() -> None:
+    candidates = [{"gain": 1.0}, {"gain": 2.0}, {"gain": 3.0}]
+    train_calls: list[dict[str, float]] = []
+    holdout_calls: list[dict[str, float]] = []
+
+    def evaluate_train(params: dict[str, float]) -> dict[str, dict[str, float]]:
+        train_calls.append(params)
+        return {"00_Rock1-90-C_comp": {"note_f1_clean": params["gain"] / 10}}
+
+    def evaluate_holdout(params: dict[str, float]) -> dict[str, dict[str, float]]:
+        if len(train_calls) != len(candidates):
+            raise AssertionError("holdout touched before the search finished")
+        holdout_calls.append(params)
+        return {"01_Rock1-90-C_comp": {"note_f1_clean": 0.5}}
+
+    report = tune_on_train(candidates, evaluate_train, evaluate_holdout)
+    assert train_calls == candidates
+    assert holdout_calls == [{"gain": 3.0}]
+    assert report["params"] == {"gain": 3.0}
+    assert report["train"]["mean"]["note_f1_clean"] == pytest.approx(0.3)
+    assert report["holdout"]["mean"] == {"note_f1_clean": 0.5}
+
+
+def test_tune_on_train_rejects_empty_candidates() -> None:
+    with pytest.raises(ValueError):
+        tune_on_train([], lambda _: {}, lambda _: {})
+
+
+def test_require_wired_params_accepts_defaults() -> None:
+    require_wired_params({})
+
+
+def test_require_wired_params_refuses_unwired_params() -> None:
+    with pytest.raises(ValueError, match="not wired into the pipeline yet"):
+        require_wired_params({"gain": 2.0})
+
+
+def test_tune_on_train_refuses_unwired_candidate_before_reporting() -> None:
+    def evaluate(params: dict[str, float]) -> dict[str, dict[str, float]]:
+        require_wired_params(params)
+        return {"00_Rock1-90-C_comp": {"note_f1_clean": 0.5}}
+
+    with pytest.raises(ValueError, match="not wired"):
+        tune_on_train([{"gain": 2.0}], evaluate, evaluate)
+
+
+def test_render_tuning_section_lists_both_halves() -> None:
+    metrics = {
+        "note_f1_raw": 0.5,
+        "note_f1_clean": 0.6,
+        "beat_f": 0.9,
+        "tempo_error_pct": 1.5,
+        "position_acc": 0.4,
+        "position_acc_perfect_notes": 0.8,
+    }
+    report = {
+        "split_seed": 20261214,
+        "candidates": 2,
+        "params": {"gain": 2.0},
+        "train": {"mean": metrics, "excerpts": {"00_Rock1-90-C_comp": metrics}},
+        "holdout": {"mean": metrics, "excerpts": {"01_Rock1-90-C_solo": metrics}},
+    }
+    section = render_tuning_section(report)
+    assert section.startswith(TUNING_HEADING)
+    assert "seed 20261214" in section
+    assert "| train | 1 |" in section
+    assert "| holdout | 1 |" in section
+    assert 'The candidate space has 2 candidate(s); the chosen parameters are `{"gain": 2.0}`.' in (
+        section
+    )

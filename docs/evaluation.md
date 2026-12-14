@@ -4,7 +4,9 @@ Quality measurements for the TabStudio pipeline. Regenerate the synthetic table 
 baseline with `cd backend && uv run python ../scripts/evaluate.py --write-baseline --write-doc`,
 then refresh the GuitarSet section with
 `uv run python ../scripts/evaluate_guitarset.py --write-doc` (both in that order; the second
-command rewrites only the GuitarSet section).
+command rewrites only the GuitarSet section). The train/holdout split and its tuning rules are
+in the "Tuning protocol" section at the end; `uv run python ../scripts/evaluate_guitarset.py --tune
+--write-doc` rewrites only that section and must not be run while choosing parameters.
 
 ## Synthetic fixtures (baseline)
 
@@ -110,3 +112,28 @@ Not measured. This section needs 1-2 real songs chosen by the user, who must lis
 `guitar.flac`, compare the ASCII TAB with a known TAB, run both `guitar` and `guitar+other`
 sources, rate the Signalsmith playback at 0.5x and 0.75x (ADR-0003), and run
 `python -m tabstudio process <song> --print`. No observations are recorded here.
+
+## Tuning protocol
+
+The 30 excerpts of the GuitarSet subset are split 50/50 into `train` (15) and `holdout` (15)
+by `split_excerpts` (seed 20261214). The split is balanced: each (kind, player) cell
+differs by at most one excerpt between the halves, and both halves contain comp and solo. It
+depends only on the excerpt ids and the seed.
+
+Protocol:
+
+- `--tune` evaluates every candidate of `TUNING_CANDIDATES` on `train` only and keeps the one
+  with the highest train mean of `note_f1_clean`. Only train metrics are used to choose.
+- The holdout is evaluated exactly once, after the search, with the chosen candidate. It is
+  never evaluated inside the search loop and no parameter is chosen from it.
+- Re-running `--tune` after reading holdout numbers and changing the candidates counts as tuning
+  on the holdout; the holdout is then spent and a fresh split seed is needed.
+- The candidate space has 1 candidate(s); the chosen parameters are `{}`.
+- `--split train|holdout` measures one half on its own for diagnosis; `--split-seed` overrides
+  the seed (changing it creates a new split, so it counts as a new holdout).
+
+| Half | Excerpts | Note F1 of raw Basic Pitch output | Note F1 after cleanup | Beat F-measure (+-70 ms) | Tempo error (%) | String/fret accuracy, full pipeline | String/fret accuracy, fretboard given perfect notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| train | 15 | 0.5374 | 0.6096 | 0.7771 | 8.1258 | 0.2758 | 0.3973 |
+| holdout | 15 | 0.5376 | 0.6360 | 0.7915 | 7.4563 | 0.3325 | 0.4783 |
+

@@ -13,10 +13,12 @@ assignment on real guitar audio.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import tempfile
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,10 @@ CHORD_ONSET_WINDOW_SEC = 0.04
 ROUND_DIGITS = 4
 _GUITARSET_STRINGS = 6
 SECTION_HEADING = "## GuitarSet subset"
+TUNING_HEADING = "## Tuning protocol"
+SUBSET_SIZE = 30
+SPLIT_SEED = 20261214
+TUNING_OBJECTIVE = "note_f1_clean"
 METRICS = (
     ("note_f1_raw", "Note F1 of raw Basic Pitch output"),
     ("note_f1_clean", "Note F1 after cleanup"),
@@ -157,6 +163,85 @@ def select_subset(names: list[str], limit: int = 30) -> list[str]:
     return chosen[:limit]
 
 
+def split_excerpts(names: Sequence[str], seed: int = SPLIT_SEED) -> dict[str, list[str]]:
+    """Split excerpt names into a 50/50 ``train`` and ``holdout`` half, balanced by kind and player.
+
+    Names are grouped into ``(kind, player)`` cells. Inside a cell the order is a SHA-256 hash of
+    the seed and the name, so the result depends only on the names and the seed, never on the
+    input order or the filesystem. Each cell gives ``floor(n / 2)`` names to each half; the odd
+    leftovers go to whichever half is smaller so far (``train`` on ties).
+    """
+    cells: dict[tuple[str, str], list[str]] = {}
+    for name in sorted(names):
+        player, _, kind = excerpt_parts(name)
+        cells.setdefault((kind, player), []).append(name)
+    halves: dict[str, list[str]] = {"train": [], "holdout": []}
+    leftovers: list[str] = []
+    for key in sorted(cells):
+        ordered = sorted(cells[key], key=lambda name: _seeded_rank(name, seed))
+        pairs = len(ordered) // 2
+        halves["train"] += ordered[:pairs]
+        halves["holdout"] += ordered[pairs : 2 * pairs]
+        leftovers += ordered[2 * pairs :]
+    for name in leftovers:
+        target = "holdout" if len(halves["train"]) > len(halves["holdout"]) else "train"
+        halves[target].append(name)
+    return {half: sorted(items) for half, items in halves.items()}
+
+
+def _seeded_rank(name: str, seed: int) -> str:
+    """Return a stable pseudo-random sort key for ``name`` under ``seed``."""
+    return hashlib.sha256(f"{seed}:{name}".encode()).hexdigest()
+
+
+def require_wired_params(params: Mapping[str, Any]) -> None:
+    """Refuse candidate parameters until the pipeline can actually apply them.
+
+    The pipeline stages take no parameters yet, so evaluating a non-empty candidate would
+    silently run the defaults and could report a fake winner. Call this before evaluating.
+    """
+    if params:
+        raise ValueError(
+            f"candidate parameters are not wired into the pipeline yet: {dict(params)!r}"
+        )
+
+
+def tune_on_train(
+    candidates: Sequence[Mapping[str, Any]],
+    evaluate_train: Callable[[Mapping[str, Any]], dict[str, dict[str, float]]],
+    evaluate_holdout: Callable[[Mapping[str, Any]], dict[str, dict[str, float]]],
+    objective: str = TUNING_OBJECTIVE,
+) -> dict[str, Any]:
+    """Pick the candidate with the best train mean, then report the holdout once with it.
+
+    ``evaluate_train`` is called for every candidate in order and returns per-excerpt metrics on
+    the train half; the candidate whose train mean of ``objective`` is highest wins (the first
+    one on ties). ``evaluate_holdout`` is called exactly once, after the search, with the winner.
+    Returns ``{"params", "train", "holdout"}`` where each half holds ``mean`` and ``excerpts``.
+    """
+    if not candidates:
+        raise ValueError("tune_on_train needs at least one candidate")
+    best_params: Mapping[str, Any] = candidates[0]
+    best_results: dict[str, dict[str, float]] = {}
+    best_score = float("-inf")
+    for params in candidates:
+        results = evaluate_train(params)
+        score = aggregate(results)[objective]
+        if score > best_score:
+            best_params, best_results, best_score = params, results, score
+    holdout_results = evaluate_holdout(best_params)
+    return {
+        "params": dict(best_params),
+        "train": _half_report(best_results),
+        "holdout": _half_report(holdout_results),
+    }
+
+
+def _half_report(results: dict[str, dict[str, float]]) -> dict[str, Any]:
+    """Pair per-excerpt metrics with their mean."""
+    return {"mean": aggregate(results), "excerpts": results}
+
+
 def _truth_note_dicts(notes: tuple[GuitarSetNote, ...]) -> list[dict[str, Any]]:
     """Convert annotations to the dict shape ``quality.note_f1`` expects."""
     return [
@@ -268,13 +353,20 @@ def aggregate(results: dict[str, dict[str, float]]) -> dict[str, float]:
     }
 
 
-def load_excerpts(annotation_dir: Path, limit: int = 30) -> list[GuitarSetExcerpt]:
-    """Parse the selected subset of JAMS files from ``annotation_dir``."""
-    names = sorted(path.stem for path in Path(annotation_dir).glob("*.jams"))
-    return [
-        parse_annotation(Path(annotation_dir) / f"{name}.jams")
-        for name in select_subset(names, limit)
-    ]
+def annotation_names(annotation_dir: Path) -> list[str]:
+    """Return the sorted excerpt names (JAMS file stems) found in ``annotation_dir``."""
+    return sorted(path.stem for path in Path(annotation_dir).glob("*.jams"))
+
+
+def load_excerpts(
+    annotation_dir: Path, limit: int = 30, *, names: list[str] | None = None
+) -> list[GuitarSetExcerpt]:
+    """Parse the selected subset of JAMS files from ``annotation_dir``.
+
+    With ``names`` given, exactly those excerpts are parsed and ``limit`` is ignored.
+    """
+    chosen = select_subset(annotation_names(annotation_dir), limit) if names is None else names
+    return [parse_annotation(Path(annotation_dir) / f"{name}.jams") for name in chosen]
 
 
 def render_section(results: dict[str, dict[str, float]]) -> str:
@@ -332,9 +424,50 @@ Notes:
 """
 
 
-def replace_doc_section(document: str, section: str) -> str:
-    """Replace the existing GuitarSet section with ``section``, keeping later sections."""
-    start = document.index(SECTION_HEADING)
-    match = _NEXT_SECTION.search(document, start + len(SECTION_HEADING))
+def render_tuning_section(report: dict[str, Any]) -> str:
+    """Render the "Tuning protocol" section from a ``tune_on_train`` report plus its split seed."""
+    rows: list[str] = []
+    for half in ("train", "holdout"):
+        means = report[half]["mean"]
+        values = " | ".join(f"{means[key]:.4f}" for key, _ in METRICS)
+        rows.append(f"| {half} | {len(report[half]['excerpts'])} | {values} |")
+    headers = " | ".join(description for _, description in METRICS)
+    widths = " | ".join("---" for _ in METRICS)
+    params = json.dumps(report["params"], sort_keys=True)
+    return f"""{TUNING_HEADING}
+
+The 30 excerpts of the GuitarSet subset are split 50/50 into `train` (15) and `holdout` (15)
+by `split_excerpts` (seed {report["split_seed"]}). The split is balanced: each (kind, player) cell
+differs by at most one excerpt between the halves, and both halves contain comp and solo. It
+depends only on the excerpt ids and the seed.
+
+Protocol:
+
+- `--tune` evaluates every candidate of `TUNING_CANDIDATES` on `train` only and keeps the one
+  with the highest train mean of `{TUNING_OBJECTIVE}`. Only train metrics are used to choose.
+- The holdout is evaluated exactly once, after the search, with the chosen candidate. It is
+  never evaluated inside the search loop and no parameter is chosen from it.
+- Re-running `--tune` after reading holdout numbers and changing the candidates counts as tuning
+  on the holdout; the holdout is then spent and a fresh split seed is needed.
+- The candidate space has {report["candidates"]} candidate(s); the chosen parameters are `{params}`.
+- `--split train|holdout` measures one half on its own for diagnosis; `--split-seed` overrides
+  the seed (changing it creates a new split, so it counts as a new holdout).
+
+| Half | Excerpts | {headers} |
+| --- | --- | {widths} |
+{chr(10).join(rows)}
+
+"""
+
+
+def replace_doc_section(document: str, section: str, heading: str = SECTION_HEADING) -> str:
+    """Replace the section starting at ``heading`` with ``section``, keeping later sections.
+
+    If the document has no such heading, ``section`` is appended at the end.
+    """
+    if heading not in document:
+        return document.rstrip("\n") + "\n\n" + section
+    start = document.index(heading)
+    match = _NEXT_SECTION.search(document, start + len(heading))
     end = match.start() if match else len(document)
     return document[:start] + section + document[end:]

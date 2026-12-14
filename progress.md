@@ -6,7 +6,7 @@
 
 - **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Pasul 22 (a) și **(b) GuitarSet**: măsurate (2026-12-14). Rămân doar lucruri care cer utilizatorul (22c, 32, 39, 42, verificări vizuale).
 - **Sesiune pe MacBook (2026-12-14):** repo clonat, mediu pregătit (`uv` 0.13.15, Python 3.11.18, modelele AI, `node_modules`). Verificarea de pornire trece: backend 884 passed + 1 skipped (cu slow), frontend 368 passed, lint/typecheck/ruff curate. Build-ul Windows (exe/installer) nu se poate face pe Mac; `eval_data/` s-a descărcat din nou aici (ignorat de git).
-- **Ultimul commit:** `9a75538` (evaluare GuitarSet). Nimic împins pe GitHub.
+- **Ultimul commit:** `e1d2def` (evaluare GuitarSet). Nimic împins pe GitHub.
 - **Notă:** testul pe maneaua din `D:\Downloads\...` nu a putut fi rulat din sandbox (accesul în afara workspace-ului necesită rulare nesandboxată, refuzată de utilizator).
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
@@ -257,5 +257,5 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Rezultate (medii): note F1 0,5375 brut → 0,6228 după cleanup; beat F 0,7843 (comp 0,9814 / solo 0,5872); eroare tempo 7,79% (5/15 solo au tempo dublu/înjumătățit); coardă/tastă 0,3041 pe flux complet, 0,4378 cu note perfecte; 236 note estimate vs 174 reale.
 - Poarta: pytest 884 passed + 1 skipped (cu slow); ruff check + format curate.
 - Interpretare: beat tracking-ul e bun la acompaniament și cade la solo fără percuție (de atacat în `beats.py`); euristica de fretboard alege poziții valide, dar nu pe cele adnotate (candidat: model învățat — TabCNN/FretNet antrenate pe GuitarSet, sau Tuttut MIT); cleanup-ul nu e uniform bun (strică 3/30).
-- Commit: 9a75538.
+- Commit: e1d2def.
 

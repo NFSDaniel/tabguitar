@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, TOKEN_HEADER, createApiClient, tokenFromUrl } from "./client";
+import type { ReprocessRequest } from "./client";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -273,5 +274,66 @@ describe("import, dialog, export and diagnostics", () => {
     const client = createApiClient({ token: "tok", fetchFn });
 
     await expect(client.exportFile("a.gp", new Uint8Array())).resolves.toEqual({ saved_path: null });
+  });
+});
+
+describe("reprocessSong", () => {
+  it("posts the reprocess request with options and returns the job id", async () => {
+    const fetchFn = mockFetch(jsonResponse({ job_id: "job1" }, 200));
+    const client = createApiClient({ token: "tok", fetchFn });
+    const options: ReprocessRequest = { tuning: "eb", guitar_source: "guitar+other" };
+
+    await expect(client.reprocessSong("song1", options)).resolves.toEqual({ job_id: "job1" });
+
+    const [url, init] = fetchFn.mock.calls[0] ?? [];
+    expect(url).toBe("/api/songs/song1/reprocess");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
+    const sent = init?.body;
+    expect(typeof sent === "string" ? (JSON.parse(sent) as unknown) : null).toEqual(options);
+  });
+
+  it("sends only the provided options (optional fields)", async () => {
+    const fetchFn = mockFetch(jsonResponse({ job_id: "job1" }, 200));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    await expect(client.reprocessSong("song1", { tuning: "dropd" })).resolves.toEqual({ job_id: "job1" });
+
+    const [, init] = fetchFn.mock.calls[0] ?? [];
+    const sent = init?.body;
+    expect(typeof sent === "string" ? (JSON.parse(sent) as unknown) : null).toEqual({ tuning: "dropd" });
+  });
+
+  it("throws ApiError with code busy when a job is already running", async () => {
+    const fetchFn = mockFetch(jsonResponse({ error: "busy", message: "busy" }, 409));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    const failure: unknown = await client
+      .reprocessSong("song1", { guitar_source: "mix" })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({ status: 409, code: "busy" });
+  });
+
+  it("throws ApiError with code not_found when the song does not exist", async () => {
+    const fetchFn = mockFetch(jsonResponse({ error: "not_found", message: "Not found" }, 404));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    const failure: unknown = await client
+      .reprocessSong("unknown", { tuning: "standard" })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({ status: 404, code: "not_found" });
+  });
+
+  it("throws ApiError with code invalid_request when the body has unknown fields", async () => {
+    const fetchFn = mockFetch(jsonResponse({ error: "invalid_request", message: "Unknown fields: unknown" }, 400));
+    const client = createApiClient({ token: "tok", fetchFn });
+
+    const failure: unknown = await client
+      .reprocessSong("song1", { unknown: "field" } as unknown as ReprocessRequest)
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({ status: 400, code: "invalid_request" });
   });
 });

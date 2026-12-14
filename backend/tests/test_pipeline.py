@@ -36,6 +36,7 @@ from tabstudio.pipeline import (
     StageContext,
     StageFn,
     run_pipeline,
+    run_reprocess,
 )
 from tabstudio.song_model import (
     FORMAT_VERSION,
@@ -663,3 +664,41 @@ def test_real_stages_cache_and_tuning_change(data_root: Path, tmp_path: Path) ->
     assert set(_skipped(third)) == expensive
     assert eb_song.tuning.name == "eb"
     assert validate(eb_song) == []
+
+
+def test_reprocess_creates_guitar_presence_for_old_song(data_root: Path, tmp_path: Path) -> None:
+    """An old song directory without guitar_presence.json gains it after reprocess."""
+    source_path = tmp_path / "synthetic.flac"
+    _write_real_mix(source_path)
+
+    # First, do a full import to create the song directory
+    first: list[dict[str, Any]] = []
+    song = run_pipeline(source_path, PipelineOptions(), first.append)
+    song_id = song.song_id
+    song_dir = paths.song_dir(song_id)
+
+    # Verify guitar_presence.json was created
+    presence_path = song_dir / "analysis" / "guitar_presence.json"
+    assert presence_path.is_file()
+
+    # Now simulate an old song by deleting guitar_presence.json
+    presence_path.unlink()
+    assert not presence_path.is_file()
+
+    # Reprocess with a different tuning
+    reprocess_msgs: list[dict[str, Any]] = []
+    reprocessed_song = run_reprocess(song_id, PipelineOptions(tuning="eb"), reprocess_msgs.append)
+
+    # Verify guitar_presence.json was recreated
+    assert presence_path.is_file()
+    presence = json.loads(presence_path.read_text("utf-8"))
+    assert set(presence) == {"guitar_rms", "mix_rms", "ratio", "weak", "source_used"}
+    assert presence["source_used"] in {"guitar", "guitar+other", "melodic", "mix"}
+
+    # Verify the song was updated
+    assert reprocessed_song.tuning.name == "eb"
+    assert validate(reprocessed_song) == []
+
+    # Verify stages: decode skipped, separate/transcribe_raw/beats skipped (cached), build_song ran
+    assert _skipped(reprocess_msgs) == ["decode", "separate", "transcribe_raw", "beats"]
+    assert _starts(reprocess_msgs) == ["build_song"]

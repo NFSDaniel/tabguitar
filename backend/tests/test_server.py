@@ -1,10 +1,13 @@
 """Tests for tabstudio.server. Every test uses temporary data and frontend folders."""
 
 import asyncio
+import json
 import os
 import socket
 import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -12,7 +15,7 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
-from tabstudio import audio_io, paths, server
+from tabstudio import audio_io, jobs, paths, server
 
 PORT = 51234
 TOKEN = "test-token-0123456789abcdefghijklmnopqrstuvwxyz"
@@ -424,6 +427,166 @@ def test_unknown_api_path_with_token_is_json_not_found(client: TestClient) -> No
     response = client.get("/api/nothing-here", headers=AUTH)
     assert response.status_code == 404
     assert response.json() == {"error": "not_found"}
+
+
+# Reprocess endpoint
+
+
+def test_reprocess_unknown_song_returns_404(client: TestClient) -> None:
+    response = client.post(
+        "/api/songs/unknown_song/reprocess",
+        headers=AUTH,
+        json={"tuning": "standard", "guitar_source": "guitar"},
+    )
+    assert response.status_code == 404
+    assert response.json()["error"] == "not_found"
+
+
+def test_reprocess_while_job_running_returns_409(
+    data_dir: Path, frontend: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Start a hanging import, then try to reprocess - should get 409."""
+    # Create a song directory with minimal files
+    song_id = "abcdef0123456789"
+    song = paths.song_dir(song_id)
+    (song / "audio").mkdir(parents=True)
+    (song / "stems").mkdir(parents=True)
+    samples = np.zeros((44100, 2), dtype=np.float32)
+    audio_io.write_flac(song / "audio" / "mix.flac", samples, 44100)
+    (song / "input.json").write_text(
+        json.dumps(
+            {
+                "source_filename": "track.mp3",
+                "source_sha256": song_id + "0" * 48,
+                "duration_sec": 10.0,
+                "imported_at": "2026-12-11T10:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Create a dummy audio file for the import
+    media_file = data_dir / "track.mp3"
+    media_file.write_bytes(b"dummy audio")
+
+    # Create a fake worker that hangs
+    fake_worker = Path(__file__).resolve().parent / "support" / "fake_worker.py"
+
+    def hanging_worker(args: list[str]) -> list[str]:
+        return [
+            sys.executable,
+            str(fake_worker),
+            json.dumps(
+                {
+                    "lines": [json.dumps({"type": "stage", "stage": "separate", "state": "start"})],
+                    "pause_sec": 600,
+                }
+            ),
+            *args,
+        ]
+
+    manager = jobs.JobManager(worker_command=hanging_worker)
+    app = server.create_app(TOKEN, PORT, job_manager=manager)
+    test_client = TestClient(app, base_url=BASE_URL)
+
+    try:
+        # Start an import that hangs
+        import_job = manager.start(
+            str(media_file), jobs.ImportOptions(tuning="standard", guitar_source="guitar")
+        )
+        assert import_job is not None
+        # Wait for the job to start
+        time.sleep(0.5)
+
+        # Now try to reprocess - should get 409 busy
+        response = test_client.post(
+            f"/api/songs/{song_id}/reprocess",
+            headers=AUTH,
+            json={"tuning": "eb", "guitar_source": "guitar+other"},
+        )
+        assert response.status_code == 409
+        assert response.json()["error"] == "busy"
+    finally:
+        manager.shutdown()
+
+
+def test_reprocess_unknown_field_returns_400(client: TestClient) -> None:
+    response = client.post(
+        f"/api/songs/{SONG_ID}/reprocess",
+        headers=AUTH,
+        json={"tuning": "standard", "guitar_source": "guitar", "unknown": "field"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+    assert "unknown" in response.json()["message"].lower()
+
+
+def test_reprocess_invalid_tuning_returns_400(client: TestClient) -> None:
+    response = client.post(
+        f"/api/songs/{SONG_ID}/reprocess",
+        headers=AUTH,
+        json={"tuning": "invalid_tuning", "guitar_source": "guitar"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+
+
+def test_reprocess_invalid_guitar_source_returns_400(client: TestClient) -> None:
+    response = client.post(
+        f"/api/songs/{SONG_ID}/reprocess",
+        headers=AUTH,
+        json={"tuning": "standard", "guitar_source": "invalid_source"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+
+
+def test_reprocess_valid_request_returns_job_id(
+    data_dir: Path, frontend: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test that a valid reprocess request returns a job_id."""
+    song_id = "abcdef0123456789"
+    song = paths.song_dir(song_id)
+    (song / "audio").mkdir(parents=True)
+    (song / "stems").mkdir(parents=True)
+    samples = np.zeros((44100, 2), dtype=np.float32)
+    audio_io.write_flac(song / "audio" / "mix.flac", samples, 44100)
+    (song / "input.json").write_text(
+        json.dumps(
+            {
+                "source_filename": "track.mp3",
+                "source_sha256": song_id + "0" * 48,
+                "duration_sec": 10.0,
+                "imported_at": "2026-12-11T10:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    fake_worker = Path(__file__).resolve().parent / "support" / "fake_worker.py"
+
+    def quick_worker(args: list[str]) -> list[str]:
+        return [
+            sys.executable,
+            str(fake_worker),
+            json.dumps({"lines": [json.dumps({"type": "done", "song_id": song_id})]}),
+            *args,
+        ]
+
+    manager = jobs.JobManager(worker_command=quick_worker)
+    app = server.create_app(TOKEN, PORT, job_manager=manager)
+    test_client = TestClient(app, base_url=BASE_URL)
+
+    try:
+        response = test_client.post(
+            f"/api/songs/{song_id}/reprocess",
+            headers=AUTH,
+            json={"tuning": "eb", "guitar_source": "guitar+other"},
+        )
+        assert response.status_code == 200
+        assert "job_id" in response.json()
+    finally:
+        manager.shutdown()
 
 
 # Real server on a real socket

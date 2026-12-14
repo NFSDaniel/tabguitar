@@ -13,9 +13,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
-from tabstudio import cli, jobs, library, paths, song_model
-from tabstudio.jobs import ImportJob, ImportOptions, JobBusyError, JobManager
+from tabstudio import audio_io, cli, jobs, library, paths, song_model
+from tabstudio.jobs import ImportJob, ImportOptions, JobBusyError, JobManager, ReprocessOptions
 from tests.support.processes import assert_all_dead as _assert_all_dead
 from tests.support.processes import kill_pid as _kill
 from tests.support.processes import read_pids as _pids
@@ -792,3 +793,146 @@ def test_done_for_a_missing_song_reports_only_the_generic_message(
         "log": None,
     }
     assert str(data_dir) not in json.dumps(messages)
+
+
+# Reprocess tests
+
+
+def _write_song_for_reprocess(song_id: str = SONG_ID) -> None:
+    """Create a song folder with input.json and mix.flac for reprocess testing."""
+    folder = paths.song_dir(song_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "audio").mkdir(parents=True)
+    (folder / "stems").mkdir(parents=True)
+    samples = np.zeros((44100, 2), dtype=np.float32)
+    audio_io.write_flac(folder / "audio" / "mix.flac", samples, 44100)
+    (folder / "input.json").write_text(
+        json.dumps(
+            {
+                "source_filename": "track.mp3",
+                "source_sha256": song_id + "0" * 48,
+                "duration_sec": 10.0,
+                "imported_at": "2026-12-11T10:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_reprocess_options_validation() -> None:
+    """Test that ReprocessOptions validates tuning and guitar_source."""
+    # Valid options
+    opts = ReprocessOptions(tuning="standard", guitar_source="guitar")
+    assert opts.tuning == "standard"
+    assert opts.guitar_source == "guitar"
+
+    # Invalid tuning
+    with pytest.raises(ValueError, match="tuning must be one of"):
+        ReprocessOptions(tuning="invalid", guitar_source="guitar")
+
+    # Invalid guitar_source
+    with pytest.raises(ValueError, match="guitar_source must be one of"):
+        ReprocessOptions(tuning="standard", guitar_source="invalid")
+
+
+def test_reprocess_missing_song_raises_error(
+    data_dir: Path, media: Path, make_manager: Callable[[dict[str, Any]], JobManager]
+) -> None:
+    """Starting a reprocess for a non-existent song fails with an error from the worker."""
+    # Worker scenario: print an input_not_found error then exit with code 1
+    error_msg = {
+        "type": "error",
+        "code": "input_not_found",
+        "message": "Song not found",
+        "log": None,
+    }
+    manager = make_manager({"lines": [json.dumps(error_msg)], "exit_code": 1})
+    job_id = manager.start_reprocess(
+        "nonexistent", ReprocessOptions(tuning="standard", guitar_source="guitar")
+    )
+    job = manager.get(job_id)
+    assert job is not None
+    messages = _collect(job)
+    assert messages[-1]["type"] == "error"
+    assert messages[-1]["code"] == "input_not_found"
+
+
+def test_reprocess_busy_when_import_running(
+    tmp_path: Path,
+    data_dir: Path,
+    media: Path,
+    make_manager: Callable[[dict[str, Any]], JobManager],
+) -> None:
+    """Starting a reprocess while an import is running raises JobBusyError."""
+    pidfile = tmp_path / "pids.json"
+    manager = make_manager(_hanging_spec(pidfile, grandchild=False))
+    _write_song_for_reprocess()
+
+    # Start an import that hangs
+    first = manager.get(manager.start(str(media), _options()))
+    assert first is not None
+    _wait_for_first_message(first)
+
+    # Try to start reprocess - should be busy
+    with pytest.raises(JobBusyError):
+        manager.start_reprocess(
+            SONG_ID, ReprocessOptions(tuning="eb", guitar_source="guitar+other")
+        )
+
+    manager.cancel(first.job_id)
+    _collect(first)
+
+
+def test_reprocess_busy_when_reprocess_running(
+    tmp_path: Path,
+    data_dir: Path,
+    media: Path,
+    make_manager: Callable[[dict[str, Any]], JobManager],
+) -> None:
+    """Starting a second reprocess while one is running raises JobBusyError."""
+    pidfile = tmp_path / "pids.json"
+    manager = make_manager(_hanging_spec(pidfile, grandchild=False))
+    _write_song_for_reprocess()
+
+    # Start a reprocess that hangs
+    first = manager.get(
+        manager.start_reprocess(
+            SONG_ID, ReprocessOptions(tuning="standard", guitar_source="guitar")
+        )
+    )
+    assert first is not None
+    _wait_for_first_message(first)
+
+    # Try to start another reprocess - should be busy
+    with pytest.raises(JobBusyError):
+        manager.start_reprocess(
+            SONG_ID, ReprocessOptions(tuning="eb", guitar_source="guitar+other")
+        )
+
+    manager.cancel(first.job_id)
+    _collect(first)
+
+
+def test_reprocess_starts_and_finishes(
+    data_dir: Path,
+    media: Path,
+    make_manager: Callable[[dict[str, Any]], JobManager],
+) -> None:
+    """A reprocess job runs and emits the expected messages."""
+    _write_song_for_reprocess()
+
+    # Write a valid song.json so the worker's registration succeeds
+    _write_song(SONG_ID, "Test Song")
+
+    spec = {"lines": [json.dumps({"type": "done", "song_id": SONG_ID})]}
+    manager = make_manager(spec)
+    job = manager.get(
+        manager.start_reprocess(
+            SONG_ID, ReprocessOptions(tuning="eb", guitar_source="guitar+other")
+        )
+    )
+    assert job is not None
+
+    messages = _collect(job)
+    assert messages == [{"type": "done", "song_id": SONG_ID}]
+    assert job.state == "done"

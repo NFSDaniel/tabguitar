@@ -131,6 +131,25 @@ class ImportOptions:
         _check_text("artist", self.artist)
 
 
+@dataclass(frozen=True)
+class ReprocessOptions:
+    """The options for reprocessing an existing song.
+
+    Only tuning and guitar_source can be changed; beat_source, title, and artist
+    are preserved from the original song.
+    """
+
+    tuning: str
+    guitar_source: str
+
+    def __post_init__(self) -> None:
+        """Validate the options."""
+        if not isinstance(self.tuning, str) or self.tuning not in TUNINGS:
+            raise ValueError(f"tuning must be one of: {', '.join(TUNINGS)}")
+        if self.guitar_source not in get_args(GuitarSource):
+            raise ValueError(f"guitar_source must be one of: {', '.join(get_args(GuitarSource))}")
+
+
 def validated_source(path: object) -> Path:
     """Return ``path`` as an absolute path to an existing regular file.
 
@@ -178,6 +197,19 @@ def _worker_args(source: Path, options: ImportOptions) -> list[str]:
     if options.title is not None:
         args.append(f"--title={options.title}")
     args.extend(["--", str(source)])
+    return args
+
+
+def _reprocess_worker_args(song_id: str, options: ReprocessOptions) -> list[str]:
+    """Return the worker arguments for reprocessing an existing song."""
+    args = [
+        "reprocess",
+        "--json-progress",
+        f"--tuning={options.tuning}",
+        f"--guitar-source={options.guitar_source}",
+        "--",
+        song_id,
+    ]
     return args
 
 
@@ -394,6 +426,29 @@ class JobManager:
         """
         source = validated_source(path)
         args = _worker_args(source, options)
+        return self._start_job(args, "import")
+
+    def start_reprocess(self, song_id: str, options: ReprocessOptions) -> str:
+        """Start a reprocess of an existing song and return its job id.
+
+        The caller must ensure the song directory exists.
+
+        Raises:
+            JobBusyError: If another import/reprocess is already running.
+        """
+        args = _reprocess_worker_args(song_id, options)
+        return self._start_job(args, "reprocess")
+
+    def _start_job(self, args: list[str], kind: str) -> str:
+        """Start a worker process with the given args and return the job id.
+
+        Args:
+            args: The command-line arguments for the worker.
+            kind: Either "import" or "reprocess", used in error messages.
+
+        Raises:
+            JobBusyError: If another job is already running.
+        """
         job = ImportJob(uuid.uuid4().hex, on_finish=self._release)
         with self._lock:
             if self._active is not None:
@@ -417,7 +472,7 @@ class JobManager:
         except BaseException:
             # Any other failure must not leave the single import slot occupied.
             logger.exception("Cannot start the worker for job %s", job.job_id)
-            job.finish(_internal_error("The import could not be started"), FAILED)
+            job.finish(_internal_error(f"The {kind} could not be started"), FAILED)
             raise
         if not job.attach(process):
             return job.job_id
@@ -605,6 +660,7 @@ __all__ = [
     "ImportOptions",
     "JobBusyError",
     "JobManager",
+    "ReprocessOptions",
     "default_worker_command",
     "validated_source",
 ]

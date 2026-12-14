@@ -162,7 +162,7 @@ interface ImportProgressProps {
 }
 
 /** Stage, overall progress and the Cancel / Close buttons of a running or finished import. */
-function ImportProgress({ state, onCancel, onClose }: ImportProgressProps) {
+export function ImportProgress({ state, onCancel, onClose }: ImportProgressProps) {
   const primaryRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     primaryRef.current?.focus();

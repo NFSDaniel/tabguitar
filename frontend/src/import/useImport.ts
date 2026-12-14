@@ -1,22 +1,8 @@
-// Runs one import: starts the job, follows its progress stream and keeps the state for the modal.
-import { useCallback, useEffect, useReducer, useRef } from "react";
+// Runs one import: starts the job, then delegates to useJobProgress to follow the stream.
+import { useCallback, useEffect, useReducer, useState } from "react";
 import { ApiError, type ApiClient, type ImportRequest } from "../api/client";
-import { importReducer, initialImportState, isTerminalMessage, parseJobMessage, type ImportState } from "./importReducer";
-
-/** The part of EventSource the hook uses. Tests pass a fake with the same shape. */
-export interface EventStream {
-  onmessage: ((event: MessageEvent<string>) => void) | null;
-  onerror: ((event: Event) => void) | null;
-  readonly readyState: number;
-  close(): void;
-}
-
-export type EventStreamFactory = (url: string) => EventStream;
-
-/** EventSource.CLOSED: the browser gave up on the stream (it retries on its own otherwise). */
-export const EVENT_STREAM_CLOSED = 2;
-
-export const browserEventStream: EventStreamFactory = (url) => new EventSource(url);
+import { importReducer, initialImportState, type ImportState } from "./importReducer";
+import { useJobProgress, type EventStreamFactory, browserEventStream } from "./useJobProgress";
 
 export interface ImportController {
   readonly state: ImportState;
@@ -30,82 +16,58 @@ export interface UseImportOptions {
   createStream?: EventStreamFactory;
 }
 
+/** Re-export types from useJobProgress for consumers that need them. */
+export type { EventStream, EventStreamFactory } from "./useJobProgress";
+export { EVENT_STREAM_CLOSED, browserEventStream } from "./useJobProgress";
+
 /** The error code for a failed request: the server's code, or `network` when no answer came. */
 function errorCodeOf(error: unknown): string {
   return error instanceof ApiError ? error.code : "network";
 }
 
 export function useImport({ client, createStream = browserEventStream }: UseImportOptions): ImportController {
-  const [state, dispatch] = useReducer(importReducer, initialImportState);
-  const streamRef = useRef<EventStream | null>(null);
-  const jobIdRef = useRef<string | null>(null);
-  const mountedRef = useRef(true);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [localState, dispatch] = useReducer(importReducer, initialImportState);
 
-  const closeStream = useCallback(() => {
-    streamRef.current?.close();
-    streamRef.current = null;
-  }, []);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      closeStream();
-    };
-  }, [closeStream]);
+  const jobProgress = useJobProgress({
+    client,
+    jobId,
+    createStream,
+    onFinish: (message) => {
+      // Dispatch the terminal message to local reducer and clear jobId
+      dispatch({ type: "message", message });
+      setJobId(null);
+    },
+    initialStatus: "running",
+  });
 
   const start = useCallback(
     (request: ImportRequest) => {
-      closeStream();
-      jobIdRef.current = null;
       dispatch({ type: "starting" });
+      setJobId(null); // Will trigger reset in useJobProgress
       client.startImport(request).then(
         (started) => {
-          if (!mountedRef.current) {
-            return;
-          }
-          jobIdRef.current = started.job_id;
-          const stream = createStream(client.jobEventsUrl(started.job_id));
-          streamRef.current = stream;
-          stream.onmessage = (event) => {
-            const message = parseJobMessage(event.data);
-            if (message === null) {
-              return;
-            }
-            dispatch({ type: "message", message });
-            if (isTerminalMessage(message)) {
-              // The stream ends after the terminal message: closing it here is not an error.
-              closeStream();
-            }
-          };
-          stream.onerror = () => {
-            if (stream.readyState === EVENT_STREAM_CLOSED) {
-              closeStream();
-              dispatch({ type: "failed", code: "connection_lost" });
-            }
-          };
-          dispatch({ type: "running" });
+          setJobId(started.job_id);
         },
         (error: unknown) => {
-          if (mountedRef.current) {
-            dispatch({ type: "failed", code: errorCodeOf(error) });
-          }
+          const code = errorCodeOf(error);
+          dispatch({ type: "failed", code });
         },
       );
     },
-    [client, createStream, closeStream],
+    [client],
   );
 
-  const cancel = useCallback(() => {
-    const jobId = jobIdRef.current;
-    if (jobId === null) {
-      return;
+  // Connect to the stream when jobId becomes available
+  useEffect(() => {
+    if (jobId !== null) {
+      jobProgress.connect();
     }
-    dispatch({ type: "cancelRequested" });
-    void client.cancelJob(jobId).catch(() => {
-      dispatch({ type: "cancelFailed" });
-    });
-  }, [client]);
+  }, [jobId, jobProgress]);
 
-  return { state, start, cancel };
+  // Use local state when no job is active (jobId is null).
+  // Once a job is started (jobId is set), use jobProgress state which follows the stream.
+  const state = jobId === null ? localState : jobProgress.state;
+
+  return { state, start, cancel: jobProgress.cancel };
 }

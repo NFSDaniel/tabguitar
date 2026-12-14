@@ -75,6 +75,7 @@ __all__ = [
     "StageContext",
     "StageFn",
     "run_pipeline",
+    "run_reprocess",
 ]
 
 PIPELINE_VERSION = "0.1.0"
@@ -228,14 +229,88 @@ def run_pipeline(
     if not source.is_file():
         raise _fail(emit, "input_not_found", f"Input file not found: {source}", None)
 
+    return _run_pipeline_with_logging(
+        source=source,
+        song_id=None,  # will be computed from source
+        opts=opts,
+        emit=emit,
+        stage_map=stage_map,
+        skip_stages=frozenset(),
+    )
+
+
+def run_reprocess(
+    song_id: str,
+    opts: PipelineOptions,
+    emit: Emit,
+    stages: Mapping[str, StageFn] | None = None,
+) -> Song:
+    """Reprocess an already imported song with new options (tuning, guitar_source).
+
+    This skips the decode stage entirely by reading the existing ``input.json`` and
+    ``audio/mix.flac`` from the song directory. The cache keys for separate,
+    transcribe_raw, and beats are computed from the existing song_id, so those
+    stages are skipped when their outputs are already present and valid.
+
+    Args:
+        song_id: The 16-character song identifier.
+        opts: The run options (tuning, guitar_source, beat_source, title, artist).
+        emit: Receives each message as a dict.
+        stages: Stage functions keyed by stage name. Defaults to the real stages;
+            tests may inject replacements.
+
+    Returns:
+        The song as read back from ``song.json``.
+
+    Raises:
+        PipelineError: If the song directory is missing, inputs are invalid, or any
+            stage fails. The ``error`` message has already been emitted when raised.
+    """
+    stage_map: Mapping[str, StageFn] = DEFAULT_STAGES if stages is None else stages
+    missing = [name for name in STAGE_ORDER if name not in stage_map]
+    if missing:
+        raise ValueError(f"Missing stage functions: {', '.join(missing)}")
+
+    song_dir = paths.song_dir(song_id)
+    if not song_dir.is_dir():
+        raise _fail(emit, "input_not_found", f"Song directory not found: {song_dir}", None)
+
+    input_json = song_dir / "input.json"
+    mix_flac = song_dir / "audio" / "mix.flac"
+    if not input_json.is_file():
+        raise _fail(emit, "input_not_found", f"Missing input.json for song {song_id}", None)
+    if not mix_flac.is_file():
+        raise _fail(emit, "input_not_found", f"Missing audio/mix.flac for song {song_id}", None)
+
+    # Use the mix.flac as the source path for the stage context (stages don't read it).
+    source = mix_flac
+    return _run_pipeline_with_logging(
+        source=source,
+        song_id=song_id,
+        opts=opts,
+        emit=emit,
+        stage_map=stage_map,
+        skip_stages=frozenset(["decode"]),
+    )
+
+
+def _run_pipeline_with_logging(
+    source: Path,
+    song_id: str | None,
+    opts: PipelineOptions,
+    emit: Emit,
+    stage_map: Mapping[str, StageFn],
+    skip_stages: frozenset[str],
+) -> Song:
+    """Shared logging/error-handling wrapper for both run_pipeline and run_reprocess."""
     log_path: Path | None = None
     handlers: list[logging.Handler] = []
     previous_level = logging.NOTSET
     try:
-        song_id = file_song_id(source)
-        log_path = paths.logs_dir() / f"worker-{song_id}.log"
+        resolved_song_id = song_id if song_id is not None else file_song_id(source)
+        log_path = paths.logs_dir() / f"worker-{resolved_song_id}.log"
         handlers, previous_level = _attach_logging(log_path)
-        return _execute(source, song_id, opts, emit, stage_map)
+        return _execute(source, resolved_song_id, opts, emit, stage_map, skip_stages)
     except PipelineError:
         raise
     except Exception as exc:
@@ -253,6 +328,7 @@ def _execute(
     opts: PipelineOptions,
     emit: Emit,
     stage_map: Mapping[str, StageFn],
+    skip_stages: frozenset[str],
 ) -> Song:
     """Run the stages in order, honouring the cache, and return the validated song."""
     song_dir = paths.song_dir(song_id)
@@ -269,6 +345,13 @@ def _execute(
     store = StageStore(song_dir)
     completed = 0.0
     for name in STAGE_ORDER:
+        # Handle explicitly skipped stages (e.g., decode for reprocess).
+        if name in skip_stages:
+            emit({"type": "stage", "stage": name, "state": "skipped"})
+            _LOGGER.info("Stage %s skipped (reprocess uses existing mix.flac)", name)
+            completed += STAGE_WEIGHTS[name]
+            continue
+
         weight = STAGE_WEIGHTS[name]
         stage_opts = opts
         key = keys.get(name)

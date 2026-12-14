@@ -28,16 +28,23 @@ const SONGS = [
   },
 ];
 
-function renderLibrary(options: { songs?: unknown; list?: number; remove?: () => Response } = {}) {
+function renderLibrary(options: {
+  songs?: unknown;
+  list?: number;
+  remove?: () => Response | Promise<Response>;
+  reprocess?: () => Response | Promise<Response>;
+} = {}) {
   const { client, fetchFn } = fakeClient({
     "GET /api/songs": () => jsonResponse(options.songs ?? SONGS, options.list ?? 200),
     "DELETE /api/songs/a": options.remove ?? (() => new Response(null, { status: 204 })),
+    "POST /api/songs/a/reprocess": options.reprocess ?? (() => jsonResponse({ job_id: "job1" })),
   });
   const onOpen = vi.fn();
   const onDeleted = vi.fn();
+  const onReprocessStart = vi.fn();
   const onClose = vi.fn();
-  render(<LibraryModal client={client} onOpen={onOpen} onDeleted={onDeleted} onClose={onClose} />);
-  return { fetchFn, onOpen, onDeleted, onClose };
+  render(<LibraryModal client={client} onOpen={onOpen} onDeleted={onDeleted} onReprocessStart={onReprocessStart} onClose={onClose} />);
+  return { fetchFn, onOpen, onDeleted, onReprocessStart, onClose };
 }
 
 describe("LibraryModal", () => {
@@ -142,5 +149,105 @@ describe("LibraryModal", () => {
     fireEvent.click(screen.getByRole("button", { name: en["library.confirmYes"] }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(en["library.error.delete"]);
+  });
+
+  it("shows the Reprocess button for each song", async () => {
+    renderLibrary();
+    await screen.findByText("Creep");
+
+    expect(screen.getByRole("button", { name: t("library.reprocessAria", { title: "Creep" }) })).toBeDefined();
+  });
+
+  it("opens the reprocess modal with current song settings as defaults", async () => {
+    renderLibrary();
+    await screen.findByText("Creep");
+
+    fireEvent.click(screen.getByRole("button", { name: t("library.reprocessAria", { title: "Creep" }) }));
+    expect(screen.getByRole("dialog", { name: t("reprocess.title") })).toBeDefined();
+    const tuningSelect = screen.getByRole("combobox", { name: t("reprocess.tuning") });
+    const guitarSourceSelect = screen.getByRole("combobox", { name: t("reprocess.guitarSource") });
+    expect((tuningSelect as HTMLSelectElement).value).toBe("standard");
+    expect((guitarSourceSelect as HTMLSelectElement).value).toBe("auto");
+  });
+
+  it("sends the chosen options and calls onReprocessStart when confirmed", async () => {
+    const { onReprocessStart } = renderLibrary();
+    await screen.findByText("Creep");
+
+    fireEvent.click(screen.getByRole("button", { name: t("library.reprocessAria", { title: "Creep" }) }));
+    fireEvent.change(screen.getByRole("combobox", { name: t("reprocess.tuning") }), {
+      target: { value: "eb" },
+    });
+    fireEvent.change(screen.getByRole("combobox", { name: t("reprocess.guitarSource") }), {
+      target: { value: "guitar+other" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: t("reprocess.confirm") }));
+
+    await waitFor(() => {
+      expect(onReprocessStart).toHaveBeenCalledWith("job1");
+    });
+  });
+
+  it("shows error message when reprocess fails with 409 busy", async () => {
+    renderLibrary({
+      reprocess: () => jsonResponse({ error: "busy", message: "busy" }, 409),
+    });
+    await screen.findByText("Creep");
+
+    fireEvent.click(screen.getByRole("button", { name: t("library.reprocessAria", { title: "Creep" }) }));
+    fireEvent.click(screen.getByRole("button", { name: t("reprocess.confirm") }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(en["import.error.busy"]);
+  });
+
+  it("shows error message when reprocess fails with 404", async () => {
+    renderLibrary({
+      reprocess: () => jsonResponse({ error: "not_found", message: "Not found" }, 404),
+    });
+    await screen.findByText("Creep");
+
+    fireEvent.click(screen.getByRole("button", { name: t("library.reprocessAria", { title: "Creep" }) }));
+    fireEvent.click(screen.getByRole("button", { name: t("reprocess.confirm") }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(en["library.error.delete"]);
+  });
+
+  it("shows error message when reprocess fails with 400", async () => {
+    renderLibrary({
+      reprocess: () => jsonResponse({ error: "invalid_request", message: "Unknown fields" }, 400),
+    });
+    await screen.findByText("Creep");
+
+    fireEvent.click(screen.getByRole("button", { name: t("library.reprocessAria", { title: "Creep" }) }));
+    fireEvent.click(screen.getByRole("button", { name: t("reprocess.confirm") }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(en["import.error.generic"]);
+  });
+
+  it("disables buttons while reprocessing", async () => {
+    const reprocessPromise = new Promise<Response>((resolve) => {
+      setTimeout(() => {
+        resolve(jsonResponse({ job_id: "job1" }));
+      }, 1000);
+    });
+    renderLibrary({
+      reprocess: () => reprocessPromise,
+    });
+    await screen.findByText("Creep");
+
+    fireEvent.click(screen.getByRole("button", { name: t("library.reprocessAria", { title: "Creep" }) }));
+    fireEvent.click(screen.getByRole("button", { name: t("reprocess.confirm") }));
+
+    const confirmButton = screen.getByRole("button", { name: t("reprocess.confirming") });
+    const cancelButton = screen.getByRole("button", { name: t("common.cancel") });
+    expect((confirmButton as HTMLButtonElement).disabled).toBe(true);
+    expect((cancelButton as HTMLButtonElement).disabled).toBe(true);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: t("reprocess.title") })).toBeNull();
+    });
   });
 });

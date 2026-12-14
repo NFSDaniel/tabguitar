@@ -29,7 +29,7 @@ from typing import Any, TextIO, get_args
 from tabstudio import __version__, library, paths
 from tabstudio.ascii_tab import render_ascii
 from tabstudio.beats import BeatSource
-from tabstudio.pipeline import Emit, PipelineError, PipelineOptions, run_pipeline
+from tabstudio.pipeline import Emit, PipelineError, PipelineOptions, run_pipeline, run_reprocess
 from tabstudio.song_model import TUNINGS, Song, load_song
 from tabstudio.transcription import GuitarSource
 
@@ -191,6 +191,30 @@ def _build_parser() -> argparse.ArgumentParser:
     delete.add_argument("--yes", action="store_true", help="delete without asking")
 
     commands.add_parser("rebuild-index", help="rebuild the library index from song folders")
+
+    reprocess = commands.add_parser("reprocess", help="reprocess an existing song with new options")
+    reprocess.add_argument("song_id", help="16-character song id")
+    reprocess.add_argument(
+        "--json-progress",
+        action="store_true",
+        help="emit the worker protocol as JSON lines on stdout",
+    )
+    reprocess.add_argument(
+        "--tuning",
+        choices=tuple(TUNINGS),
+        default=DEFAULT_TUNING,
+        help="guitar tuning (default: %(default)s)",
+    )
+    reprocess.add_argument(
+        "--guitar-source",
+        choices=get_args(GuitarSource),
+        default=DEFAULT_GUITAR_SOURCE,
+        help="stems used for guitar notes (default: %(default)s)",
+    )
+    reprocess.add_argument(
+        "--force", action="store_true", help="ignore cached stage outputs and run all stages"
+    )
+
     return parser
 
 
@@ -317,6 +341,45 @@ def _cmd_rebuild_index() -> int:
     return EXIT_OK
 
 
+def _cmd_reprocess(args: argparse.Namespace, pipeline: PipelineRunner) -> int:
+    """Reprocess an existing song with new options."""
+    try:
+        opts = PipelineOptions(
+            tuning=args.tuning,
+            guitar_source=args.guitar_source,
+            beat_source="mix",  # preserved from original song
+            title=None,  # preserved from original song
+            artist="",  # preserved from original song
+            force=args.force,
+        )
+    except ValueError as exc:
+        _err(f"Invalid options: {exc}")
+        return EXIT_USAGE
+
+    emit: Emit
+    if args.json_progress:
+        emit = _json_emitter(sys.stdout)
+    else:
+        emit = _HumanProgress(sys.stderr)
+
+    try:
+        # Use run_reprocess which takes a song_id instead of an input file
+        with contextlib.redirect_stdout(sys.stderr):
+            song = run_reprocess(args.song_id, opts, emit)
+    except PipelineError as exc:
+        location = f" Log: {exc.log_path}" if exc.log_path is not None else ""
+        _err(f"Reprocess failed ({exc.code}).{location}")
+        return EXIT_FAILURE
+
+    try:
+        library.register(song)
+    except (OSError, sqlite3.Error) as exc:
+        _err(f"Song was processed but could not be added to the library: {exc}")
+        return EXIT_FAILURE
+
+    return EXIT_OK
+
+
 def _dispatch(argv: Sequence[str] | None, pipeline: PipelineRunner) -> int:
     """Parse the arguments and run the chosen subcommand."""
     parser = _build_parser()
@@ -334,6 +397,8 @@ def _dispatch(argv: Sequence[str] | None, pipeline: PipelineRunner) -> int:
         return _cmd_show(args)
     if args.command == "delete":
         return _cmd_delete(args)
+    if args.command == "reprocess":
+        return _cmd_reprocess(args, pipeline)
     return _cmd_rebuild_index()
 
 

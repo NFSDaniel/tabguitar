@@ -114,7 +114,9 @@ export function importReducer(state: ImportState, action: ImportAction): ImportS
     case "starting":
       return { ...initialImportState, status: "starting" };
     case "running":
-      return state.status === "starting" ? { ...state, status: "running" } : state;
+      return state.status === "starting" || state.status === "idle"
+        ? { ...state, status: "running" }
+        : state;
     case "failed":
       return { ...state, status: "error", errorCode: action.code, cancelling: false };
     case "cancelRequested":

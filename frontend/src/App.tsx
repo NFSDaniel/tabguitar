@@ -4,6 +4,7 @@ import { type ApiClient, getApiClient } from "./api/client";
 import { BottomNav, type NavItem } from "./components/BottomNav";
 import { HelpModal } from "./components/HelpModal";
 import { ImportModal } from "./components/ImportModal";
+import { JobProgressModal } from "./components/JobProgressModal";
 import { LibraryModal } from "./components/LibraryModal";
 import { MixerPanel } from "./components/MixerPanel";
 import { SettingsModal } from "./components/SettingsModal";
@@ -49,6 +50,7 @@ export function App({ client: clientOption }: AppProps = {}) {
   const [songId, setSongId] = useState<string | null>(() => songIdFromUrl(window.location.href));
   const [openModal, setOpenModal] = useState<OpenModal>("none");
   const [importPath, setImportPath] = useState<string | null>(null);
+  const [reprocessJobId, setReprocessJobId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [scoreState, setScoreState] = useState<ScoreState | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -94,6 +96,10 @@ export function App({ client: clientOption }: AppProps = {}) {
 
   const handleScoreReady = useCallback((id: string, score: model.Score) => {
     setScoreState({ songId: id, score });
+  }, []);
+
+  const handleReprocessStart = useCallback((jobId: string) => {
+    setReprocessJobId(jobId);
   }, []);
 
   // Deleting the open song only clears the TAB: the library dialog stays open.
@@ -201,7 +207,26 @@ export function App({ client: clientOption }: AppProps = {}) {
         />
       )}
       {openModal === "library" && (
-        <LibraryModal client={client} onOpen={openSong} onDeleted={handleDeleted} onClose={closeModal} />
+        <LibraryModal
+          client={client}
+          onOpen={openSong}
+          onDeleted={handleDeleted}
+          onReprocessStart={handleReprocessStart}
+          onClose={closeModal}
+        />
+      )}
+      {reprocessJobId !== null && (
+        <JobProgressModal
+          client={client}
+          jobId={reprocessJobId}
+          onFinish={() => {
+            setReprocessJobId(null);
+            // The song is already open from the library, so we just close the progress modal.
+          }}
+          onClose={() => {
+            setReprocessJobId(null);
+          }}
+        />
       )}
       {openModal === "settings" && (
         <SettingsModal

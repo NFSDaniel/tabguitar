@@ -50,6 +50,7 @@ _STOP_TIMEOUT_SEC = 5.0
 _MAX_BODY_BYTES = 64 * 1024
 _IMPORT_FIELDS = frozenset({"path", "tuning", "guitar_source", "title", "artist"})
 _IMPORT_REQUIRED = ("path", "tuning", "guitar_source")
+_REPROCESS_FIELDS = frozenset({"tuning", "guitar_source"})
 _SONG_SUMMARY_FIELDS = (
     "id",
     "title",
@@ -490,6 +491,29 @@ async def _start_import(request: Request) -> Response:
     return JSONResponse({"job_id": job_id})
 
 
+@_handles_bad_request
+async def _start_reprocess(request: Request) -> Response:
+    """Start a reprocess of an existing song and answer with its job id."""
+    song_id = _song_id_or_none(request)
+    if song_id is None:
+        return _not_found()
+    if not paths.song_dir(song_id).is_dir():
+        return _not_found()
+    data = await _read_object(request)
+    _check_fields(data, _REPROCESS_FIELDS, ())
+    try:
+        options = jobs.ReprocessOptions(
+            tuning=data.get("tuning", "standard"),
+            guitar_source=data.get("guitar_source", "auto"),
+        )
+        job_id = _job_manager(request).start_reprocess(song_id, options)
+    except jobs.JobBusyError as exc:
+        return _error(409, "busy", str(exc))
+    except (TypeError, ValueError) as exc:
+        raise _BadRequest(str(exc)) from exc
+    return JSONResponse({"job_id": job_id})
+
+
 async def _job_events(request: Request) -> Response:
     """Stream the job's protocol messages as Server-Sent Events."""
     job = _job_manager(request).get(request.path_params["job_id"])
@@ -714,6 +738,7 @@ def create_app(
         Route("/api/songs/{song_id}", _get_song, methods=["GET"]),
         Route("/api/songs/{song_id}", _patch_song, methods=["PATCH"]),
         Route("/api/songs/{song_id}", _delete_song, methods=["DELETE"]),
+        Route("/api/songs/{song_id}/reprocess", _start_reprocess, methods=["POST"]),
         Route("/api/dialog/open-audio", _open_audio, methods=["POST"]),
         Route("/api/export", _export, methods=["POST"]),
         Route("/api/import", _start_import, methods=["POST"]),

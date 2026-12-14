@@ -130,6 +130,11 @@ export interface ApiClientOptions {
   fetchFn?: typeof fetch;
 }
 
+export interface ReprocessRequest {
+  tuning?: TuningId;
+  guitar_source?: GuitarSource;
+}
+
 export interface ApiClient {
   getHealth(): Promise<Health>;
   listSongs(query?: string): Promise<SongSummary[]>;
@@ -154,6 +159,8 @@ export interface ApiClient {
   getGuitarPresence(songId: string): Promise<GuitarPresence | null>;
   /** Tokenized URL of the progress stream of an import job (SSE). */
   jobEventsUrl(jobId: string): string;
+  /** Start a reprocess of an existing song with optional new tuning and guitar source. */
+  reprocessSong(songId: string, options: ReprocessRequest): Promise<ImportStarted>;
 }
 
 /** Read the `t` query parameter of a page address. Returns null when it is missing or empty. */
@@ -260,6 +267,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         { "Content-Type": "application/octet-stream" },
         bytes,
       ),
+    reprocessSong: (songId, options) =>
+      request<ImportStarted>("POST", `/api/songs/${encodePath([songId])}/reprocess`, options),
   };
 }
 

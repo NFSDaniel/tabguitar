@@ -22,7 +22,7 @@ if (-not $SkipModels) {
 
 if (Test-Path dist\TabStudio) { Remove-Item -Recurse -Force dist\TabStudio }
 Invoke-Step "PyInstaller" {
-    python -m uv run --project backend --with pyinstaller==6.22.3 pyinstaller packaging/tabstudio.spec `
+    python -m uv run --project backend --group packaging pyinstaller packaging/tabstudio.spec `
         --noconfirm --distpath dist --workpath build
 }
 

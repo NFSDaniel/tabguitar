@@ -520,7 +520,8 @@ def _build_song_stage(ctx: StageContext) -> None:
     info = json.loads((song_dir / "input.json").read_text(encoding="utf-8"))
     duration = float(info["duration_sec"])
     tuning = Tuning(name=ctx.opts.tuning, midi=TUNINGS[ctx.opts.tuning])
-    groups = clean_notes(load_notes_raw(song_dir), tuning, bass=compute_bass_track(song_dir))
+    bass = compute_bass_track(song_dir)
+    groups = clean_notes(load_notes_raw(song_dir), tuning, bass=bass)
     raw_beats = load_beats_raw(song_dir)
     onsets = [group.t for group in groups]
     chord_changes = _chord_change_times(groups)
@@ -538,7 +539,7 @@ def _build_song_stage(ctx: StageContext) -> None:
             choice.factor,
         )
     grid = build_beat_grid(choice.raw, duration)
-    measures = assign_positions(quantize(groups, grid), tuning)
+    measures = assign_positions(quantize(groups, grid), tuning, bass=bass)
     beat_map = BeatMap(tempo_bpm_median=grid.tempo_bpm_median, beats=grid.beats)
     title = ctx.opts.title if ctx.opts.title is not None else ctx.input_path.stem
     song = Song(

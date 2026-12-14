@@ -10,11 +10,13 @@ from pathlib import Path
 import pytest
 from tabstudio.beats import BeatChoiceParams, RawBeats
 from tabstudio.cleanup import CleanupParams, NoteGroup
+from tabstudio.fretboard import FretCost
 from tabstudio.transcription import FRAME_THRESHOLD, ONSET_THRESHOLD, RawNote
 from tests.support import guitarset
 from tests.support.guitarset import (
     BEAT_SECTION,
     CLEANUP_SECTION,
+    FRETBOARD_SECTION,
     TRANSCRIPTION_SECTION,
     TUNING_HEADING,
     ExcerptSource,
@@ -344,6 +346,7 @@ def test_validate_params_accepts_the_defaults() -> None:
     assert resolved == ResolvedParams(
         beat=BeatChoiceParams(),
         cleanup=CleanupParams(),
+        fretboard=FretCost(),
         onset_threshold=ONSET_THRESHOLD,
         frame_threshold=FRAME_THRESHOLD,
     )
@@ -371,6 +374,14 @@ def test_validate_params_resolves_transcription_knobs() -> None:
     assert resolved.transcription_key() == (0.4, 0.3)
 
 
+def test_validate_params_resolves_fretboard_knobs() -> None:
+    resolved = validate_params({"fretboard": {"string_weight": 0.5, "max_span": 3}})
+
+    assert resolved.fretboard.string_weight == pytest.approx(0.5)
+    assert resolved.fretboard.max_span == 3
+    assert resolved.fretboard.bass_root_weight == FretCost().bass_root_weight
+
+
 def test_validate_params_keeps_sections_independent() -> None:
     resolved = validate_params(
         {"cleanup": {"min_amplitude": 0.0}, "transcription": {"onset_threshold": 0.4}}
@@ -383,7 +394,7 @@ def test_validate_params_keeps_sections_independent() -> None:
 
 def test_validate_params_refuses_an_unknown_section() -> None:
     with pytest.raises(ValueError, match="unknown parameter section"):
-        validate_params({"fretboard": {"max_fret": 19}})
+        validate_params({"fingering": {"max_fret": 19}})
 
 
 def test_validate_params_refuses_an_unknown_knob() -> None:
@@ -391,6 +402,8 @@ def test_validate_params_refuses_an_unknown_knob() -> None:
         validate_params({"beat": {"gain": 2.0}})
     with pytest.raises(ValueError, match="unknown cleanup parameter"):
         validate_params({"cleanup": {"gain": 2.0}})
+    with pytest.raises(ValueError, match="unknown fretboard parameter"):
+        validate_params({"fretboard": {"unknown_fretboard_knob": 1.0}})
     with pytest.raises(ValueError, match="unknown transcription parameter"):
         validate_params({"transcription": {"gain": 2.0}})
 
@@ -636,12 +649,14 @@ def test_tuning_objective_follows_the_candidate_sections() -> None:
         "note_f1_clean"
     )
     assert script.tuning_objective([{"beat": {"margin": 0.1}, "cleanup": {}}]) == "note_f1_clean"
+    assert script.tuning_objective([{}, {"fretboard": {"string_weight": 0.5}}]) == "position_acc"
 
 
 def test_render_tuning_section_lists_only_changed_knobs() -> None:
     resolved = {
         BEAT_SECTION: asdict(BeatChoiceParams()),
         CLEANUP_SECTION: asdict(CleanupParams()),
+        FRETBOARD_SECTION: asdict(FretCost()),
         TRANSCRIPTION_SECTION: {
             "onset_threshold": ONSET_THRESHOLD,
             "frame_threshold": FRAME_THRESHOLD,

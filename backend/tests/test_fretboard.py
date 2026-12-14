@@ -179,6 +179,131 @@ def test_repeated_riff_gives_identical_assignments_and_small_hand_moves(tuning: 
     assert max(abs(b - a) for a, b in itertools.pairwise(hands)) <= 4
 
 
+def test_a_repeated_riff_keeps_its_strings_and_position_instead_of_drifting() -> None:
+    riff = [52, 55, 57, 59]
+    measures = [
+        _measure(k, *[_event(i * 4, 4, _q(midi)) for i, midi in enumerate(riff)]) for k in range(6)
+    ]
+
+    results = assign_positions(measures, STANDARD)
+
+    per_bar = [
+        {note.midi: (note.string, note.fret) for event in m.events for note in event.notes}
+        for m in results
+    ]
+    assert all(bar == per_bar[0] for bar in per_bar[1:])
+    assert (
+        max(fret for _, fret in per_bar[0].values()) - min(fret for _, fret in per_bar[0].values())
+        <= 4
+    )
+
+
+def test_open_position_pentatonic_phrase_does_not_jump_up_the_neck() -> None:
+    phrase = [40, 43, 45, 47, 50, 52, 55]
+    measures = [
+        _measure(k, *[_event(i * 4, 4, _q(midi)) for i, midi in enumerate(chunk)])
+        for k, chunk in enumerate((phrase[:4], phrase[4:]))
+    ]
+
+    results = assign_positions(measures, STANDARD)
+
+    frets = [note.fret for measure in results for event in measure.events for note in event.notes]
+    assert max(frets) <= 5
+
+
+def test_e5_and_a5_stay_0_2_2_next_to_each_other() -> None:
+    measure = _measure(
+        0,
+        _event(0, 8, _q(40), _q(47), _q(52), chord="E5"),
+        _event(8, 8, _q(45), _q(52), _q(57), chord="A5"),
+    )
+
+    (result,) = assign_positions([measure], STANDARD)
+
+    assert _placed(result) == [(4, 2), (5, 2), (6, 0), (3, 2), (4, 2), (5, 0)]
+
+
+class _Bass:
+    """Stand-in for ``BassTrack``: the pitch class and share of one onset time."""
+
+    def __init__(self, pitch_class: int) -> None:
+        self.pitch_class = pitch_class
+
+    def dominant_pitch_class(self, t: float) -> tuple[int, float] | None:
+        return self.pitch_class, 0.6
+
+
+def test_a_bass_root_anchors_the_lowest_note_on_a_low_string() -> None:
+    measure = _measure(0, _event(0, 16, _q(57), _q(60)))
+    cost = FretCost(height_weight=0.0)
+
+    (unanchored,) = assign_positions([measure], STANDARD, cost)
+    (anchored,) = assign_positions([measure], STANDARD, cost, bass=_Bass(9))
+    (ignored,) = assign_positions(
+        [measure], STANDARD, FretCost(bass_root_weight=0.0, height_weight=0.0), _Bass(9)
+    )
+
+    assert _placed(unanchored) == [(2, 1), (3, 2)]
+    assert _placed(anchored) == [(3, 5), (4, 7)]
+    assert _placed(ignored) == _placed(unanchored)
+
+
+def test_a_bass_root_is_a_cost_and_never_drops_a_note() -> None:
+    measure = _measure(0, _event(0, 16, _q(52), _q(59)))
+
+    (result,) = assign_positions([measure], STANDARD, bass=_Bass(2))
+
+    assert sorted(note.midi for note in result.events[0].notes) == [52, 59]
+
+
+def test_a_silent_bass_leaves_the_fingering_alone() -> None:
+    class Silent:
+        def dominant_pitch_class(self, t: float) -> None:
+            return None
+
+    measure = _measure(0, _event(0, 16, _q(57), _q(64)))
+
+    (quiet,) = assign_positions([measure], STANDARD, bass=Silent())
+    (plain,) = assign_positions([measure], STANDARD)
+
+    assert quiet == plain
+
+
+def test_the_search_is_deterministic_and_does_not_mutate_its_input() -> None:
+    rng = random.Random(42)
+    measures = [
+        _measure(
+            k,
+            *[
+                _event(pos, 4, *[_q(rng.randint(40, 70), rng.random()) for _ in range(pos % 3)])
+                for pos in range(0, 16, 4)
+            ],
+        )
+        for k in range(6)
+    ]
+    snapshot = [
+        (
+            measure.index,
+            measure.start_beat,
+            tuple((e.pos16, e.dur16, e.chord_name, e.notes) for e in measure.events),
+        )
+        for measure in measures
+    ]
+
+    first = assign_positions(measures, STANDARD)
+    second = assign_positions(measures, STANDARD)
+
+    assert first == second
+    assert [
+        (
+            measure.index,
+            measure.start_beat,
+            tuple((e.pos16, e.dur16, e.chord_name, e.notes) for e in measure.events),
+        )
+        for measure in measures
+    ] == snapshot
+
+
 def test_impossible_chord_drops_the_weaker_of_two_notes_on_one_string() -> None:
     measure = _measure(0, _event(0, 16, _q(40, 0.9), _q(41, 0.3)))
 
@@ -289,17 +414,25 @@ def test_viterbi_accepts_a_costlier_first_voicing_to_avoid_a_hand_jump() -> None
 
 def test_greedy_first_choice_is_kept_when_states_or_hand_moves_are_limited() -> None:
     greedy = [[(55, 3, 0), (58, 4, 8)], [(44, 6, 4)]]
+    base_cost = FretCost(height_weight=0.0)
 
-    assert _run([[55, 58], [44]], FretCost(max_states=1)) == greedy
-    assert _run([[55, 58], [44]], FretCost(hand_move_weight=0.0)) == greedy
-    assert _run([[55, 58], [44]]) != greedy
+    assert _run([[55, 58], [44]], FretCost(max_states=1, height_weight=0.0)) == greedy
+    assert (
+        _run(
+            [[55, 58], [44]],
+            FretCost(hand_move_weight=0.0, hand_position_weight=0.0, height_weight=0.0),
+        )
+        == greedy
+    )
+    assert _run([[55, 58], [44]], base_cost) != greedy
 
 
-def test_too_few_states_gives_a_worse_voicing_than_the_default_search() -> None:
+def test_truncated_candidate_set_picks_a_voicing_the_full_search_avoids() -> None:
     sequence = [[51], [64, 65], [48]]
+    base_cost = FretCost(height_weight=0.0)
 
-    assert _run(sequence) == [[(51, 4, 1)], [(65, 1, 1), (64, 2, 5)], [(48, 5, 3)]]
-    assert _run(sequence, FretCost(max_states=2)) == [
+    assert _run(sequence, base_cost) == [[(51, 5, 6)], [(64, 1, 0), (65, 2, 6)], [(48, 6, 8)]]
+    assert _run(sequence, FretCost(max_states=1, height_weight=0.0)) == [
         [(51, 4, 1)],
         [(64, 1, 0), (65, 2, 6)],
         [(48, 5, 3)],
@@ -326,9 +459,26 @@ def test_open_string_bonus_decides_between_open_and_fretted_voicing() -> None:
     assert _run([[45]], FretCost(open_bonus=-10.0)) == [[(45, 6, 5)]]
 
 
-def test_height_weight_decides_between_two_fretted_chord_voicings() -> None:
-    assert _run([[44, 56]]) == [[(56, 3, 1), (44, 6, 4)]]
-    assert _run([[44, 56]], FretCost(height_weight=0.0)) == [[(56, 4, 6), (44, 6, 4)]]
+def test_five_fret_shift_inside_the_window_keeps_the_hand_and_a_jump_is_charged() -> None:
+    # 52 (E3) sets the hand at fret 2; 57 (A3) on 3-2 stays inside it, 4-7 reaches out.
+    assert _run([[52], [57]]) == [[(52, 4, 2)], [(57, 3, 2)]]
+
+
+def test_a_phrase_in_one_position_does_not_drift_towards_the_open_strings() -> None:
+    # C#5 and G#4 have several positions; both stay where the phrase started.
+    assert _run([[61], [68], [61]], FretCost(height_weight=0.0)) == [
+        [(61, 2, 2)],
+        [(68, 1, 4)],
+        [(61, 2, 2)],
+    ]
+
+
+def test_string_weight_decides_between_repeating_and_crossing_a_string() -> None:
+    repeat = [[57], [60]]
+    crossing = FretCost(string_weight=0.0, height_weight=0.0)
+
+    assert _run(repeat, FretCost(height_weight=0.0)) == [[(57, 3, 2)], [(60, 3, 5)]]
+    assert _run(repeat, crossing)[1] == [(60, 2, 1)]
 
 
 def test_span_weight_decides_between_two_fretted_chord_voicings() -> None:

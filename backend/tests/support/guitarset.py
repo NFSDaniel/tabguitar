@@ -36,7 +36,7 @@ from tabstudio.beats import (
     plausible_beats,
 )
 from tabstudio.cleanup import CleanupParams, NoteGroup, clean_notes
-from tabstudio.fretboard import assign_positions
+from tabstudio.fretboard import FretCost, assign_positions
 from tabstudio.quantize import quantize
 from tabstudio.song_model import TUNINGS, Tuning
 from tabstudio.transcription import (
@@ -55,6 +55,7 @@ SECTION_HEADING = "## GuitarSet subset"
 TUNING_HEADING = "## Tuning protocol"
 BEAT_SECTION = "beat"
 CLEANUP_SECTION = "cleanup"
+FRETBOARD_SECTION = "fretboard"
 TRANSCRIPTION_SECTION = "transcription"
 TRANSCRIPTION_KNOBS = ("onset_threshold", "frame_threshold")
 _TUPLE_CLEANUP_KNOBS = (
@@ -221,10 +222,11 @@ def _seeded_rank(name: str, seed: int) -> str:
 
 @dataclass(frozen=True)
 class ResolvedParams:
-    """Validated knobs of the three tunable sections: beat, cleanup and transcription."""
+    """Validated knobs of the four tunable sections: beat, cleanup, fretboard, transcription."""
 
     beat: BeatChoiceParams
     cleanup: CleanupParams
+    fretboard: FretCost
     onset_threshold: float
     frame_threshold: float
 
@@ -236,16 +238,17 @@ class ResolvedParams:
 def validate_params(params: Mapping[str, Any]) -> ResolvedParams:
     """Resolve a section -> knobs mapping into typed parameters, rejecting unknown names.
 
-    The three wired sections are ``"beat"`` (fields of ``BeatChoiceParams``), ``"cleanup"``
-    (fields of ``CleanupParams``) and ``"transcription"`` (``"onset_threshold"`` and
-    ``"frame_threshold"``). An empty mapping means every section keeps its defaults, and a
-    section may be omitted. Sequence knobs are converted to tuples so that runs stay hashable
-    and stable, and ``tempo_candidates`` (a beat knob) is converted to a tuple of floats.
+    The four wired sections are ``"beat"`` (fields of ``BeatChoiceParams``), ``"cleanup"``
+    (fields of ``CleanupParams``), ``"fretboard"`` (fields of ``FretCost``) and
+    ``"transcription"`` (``"onset_threshold"`` and ``"frame_threshold"``). An empty mapping
+    means every section keeps its defaults, and a section may be omitted. Sequence knobs are
+    converted to tuples so that runs stay hashable and stable, and ``tempo_candidates`` (a
+    beat knob) is converted to a tuple of floats.
 
     Raises:
         ValueError: If a section or a knob name is unknown.
     """
-    sections = {BEAT_SECTION, CLEANUP_SECTION, TRANSCRIPTION_SECTION}
+    sections = {BEAT_SECTION, CLEANUP_SECTION, FRETBOARD_SECTION, TRANSCRIPTION_SECTION}
     unknown_sections = sorted(set(params) - sections)
     if unknown_sections:
         raise ValueError(
@@ -265,11 +268,14 @@ def validate_params(params: Mapping[str, Any]) -> ResolvedParams:
     for knob in _TUPLE_CLEANUP_KNOBS:
         if knob in cleanup_kwargs:
             cleanup_kwargs[knob] = tuple(int(value) for value in cleanup_kwargs[knob])
+    fretboard_kwargs = dict(params.get(FRETBOARD_SECTION, {}))
+    _reject_unknown(FRETBOARD_SECTION, fretboard_kwargs, {field.name for field in fields(FretCost)})
     transcription_kwargs = dict(params.get(TRANSCRIPTION_SECTION, {}))
     _reject_unknown(TRANSCRIPTION_SECTION, transcription_kwargs, set(TRANSCRIPTION_KNOBS))
     return ResolvedParams(
         beat=BeatChoiceParams(**beat_kwargs),
         cleanup=CleanupParams(**cleanup_kwargs),
+        fretboard=FretCost(**fretboard_kwargs),
         onset_threshold=float(transcription_kwargs.get("onset_threshold", ONSET_THRESHOLD)),
         frame_threshold=float(transcription_kwargs.get("frame_threshold", FRAME_THRESHOLD)),
     )
@@ -424,10 +430,10 @@ def evaluate_prepared(
     """Score one prepared excerpt with a candidate without transcribing it again.
 
     ``params`` maps a section name to knob values (validated by ``validate_params``) or is an
-    already resolved set. Cleanup runs with the ``"cleanup"`` knobs and the beat grid comes from
+    already resolved set. Cleanup runs with the ``"cleanup"`` knobs, the beat grid comes from
     ``choose_beats`` with the ``"beat"`` knobs scored against the cleaned note onsets and the
     chord changes of the cleaned groups, so ``beat_f`` and ``tempo_error_pct`` measure the
-    product path.
+    product path, and both fretboard assignments use the ``"fretboard"`` knobs.
 
     Keys: ``note_f1_raw`` (Basic Pitch output), ``note_f1_clean`` (after cleanup),
     ``beat_f`` and ``tempo_error_pct`` (chosen grid, product path), ``beat_f_tracker`` and
@@ -459,12 +465,14 @@ def evaluate_prepared(
         resolved.beat,
     )
     grid = build_beat_grid(choice.raw, duration=excerpt.duration_sec)
-    predicted = assign_positions(quantize(groups, grid), tuning)
+    predicted = assign_positions(quantize(groups, grid), tuning, resolved.fretboard)
 
     perfect_grid = build_beat_grid(
         RawBeats(excerpt.beats, excerpt.downbeats), duration=excerpt.duration_sec
     )
-    perfect = assign_positions(quantize(truth_groups(excerpt.notes), perfect_grid), tuning)
+    perfect = assign_positions(
+        quantize(truth_groups(excerpt.notes), perfect_grid), tuning, resolved.fretboard
+    )
 
     truth_notes = _truth_note_dicts(excerpt.notes)
     truth_positions = [(note.string, note.fret) for note in excerpt.notes]
@@ -625,6 +633,9 @@ Notes:
 - "Fretboard given perfect notes" feeds the annotated notes and annotated beat grid straight
   into `assign_positions`, isolating the fingering algorithm from transcription errors.
 - Full-pipeline string/fret accuracy also counts missed or wrong pitches as errors.
+- String/fret accuracy uses the shipped `FretCost` weights (step 46: string continuity, hand
+  position and a bass-root cost). These excerpts bypass Demucs, so there is no bass stem and the
+  bass-root anchoring is inactive here; it only affects the product path of a real mix.
 - "chosen grid" columns measure the product path: the tracked grid, its half or double tempo or
   a constant-tempo fallback, chosen by `choose_beats` against the cleaned note onsets and the
   chord changes. Candidates whose median beat interval implies a tempo above 190 bpm are
@@ -650,6 +661,7 @@ def _changed_knobs(resolved: Mapping[str, Any]) -> dict[str, Any]:
     defaults: dict[str, dict[str, Any]] = {
         BEAT_SECTION: asdict(BeatChoiceParams()),
         CLEANUP_SECTION: asdict(CleanupParams()),
+        FRETBOARD_SECTION: asdict(FretCost()),
         TRANSCRIPTION_SECTION: {
             "onset_threshold": ONSET_THRESHOLD,
             "frame_threshold": FRAME_THRESHOLD,
@@ -700,8 +712,9 @@ Protocol:
   with the highest train mean of `{objective}`. Only train metrics are used to choose.
 - The objective follows the candidate sections: a space that only tunes the `beat` section is
   selected on `beat_f` (higher is better), because `note_f1_clean` is measured after cleanup and
-  cannot be changed by beat knobs. A space that touches `cleanup` or `transcription` uses
-  `{TUNING_OBJECTIVE}` (higher is better).
+  cannot be changed by beat knobs. A space that only tunes the `fretboard` section is selected on
+  `position_acc` (higher is better), because the weights only move notes between strings. A space
+  that touches `cleanup` or `transcription` uses `{TUNING_OBJECTIVE}` (higher is better).
 - The holdout is evaluated exactly once, after the search, with the chosen candidate. It is
   never evaluated inside the search loop and no parameter is chosen from it.
 - Re-running `--tune` after reading holdout numbers and changing the candidates counts as tuning
@@ -709,13 +722,15 @@ Protocol:
 - The candidate space has {report["candidates"]} candidate(s); the chosen parameters are `{params}`
   (only knobs that differ from the typed defaults are listed; `{{}}` means the shipped defaults).
 - Each excerpt is transcribed once per `(onset_threshold, frame_threshold)` pair and the raw
-  notes are reused by every candidate that keeps the thresholds, so cleanup knobs cost only the
-  cheap downstream stages. The search ran {report.get("transcriptions", "?")} transcriptions
-  (train plus the single holdout pass) and took {report.get("wall_seconds", "?")} s of wall time.
+  notes are reused by every candidate that keeps the thresholds, so cleanup and fretboard knobs
+  cost only the cheap downstream stages. The search ran {report.get("transcriptions", "?")}
+  transcriptions (train plus the single holdout pass) and took {report.get("wall_seconds", "?")} s
+  of wall time.
 - The wired knobs are the `beat` section (`BeatChoiceParams` fields), the `cleanup` section
-  (`CleanupParams` fields) and `onset_threshold` / `frame_threshold` in `transcription`. The `{{}}`
-  candidate means the shipped defaults. The shipped defaults are the ones `--tune` selects on
-  train, and the resolved values are printed above.
+  (`CleanupParams` fields), the `fretboard` section (`FretCost` fields) and
+  `onset_threshold` / `frame_threshold` in `transcription`. The `{{}}` candidate means the
+  shipped defaults. The shipped defaults are the ones `--tune` selects on train, and the resolved
+  values are printed above.
 - `--split train|holdout` measures one half on its own for diagnosis; `--split-seed` overrides
   the seed (changing it creates a new split, so it counts as a new holdout).
 

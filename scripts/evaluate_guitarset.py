@@ -18,7 +18,9 @@ GuitarSet section of ``docs/evaluation.md`` (or, with ``--tune``, the "Tuning pr
 
 Without ``--tune`` all excerpts (or one half with ``--split``) are measured. With ``--tune``,
 candidates are searched on the train half only and the holdout half is reported once at the end.
-The train objective follows the candidate sections: a beat-only space is tuned on ``beat_f``.
+The train objective follows the candidate sections: a beat-only space is tuned on ``beat_f``, a
+fretboard-only space on ``position_acc``, and a space that touches cleanup or transcription on
+``note_f1_clean``.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ sys.path.insert(0, str(BACKEND))
 from tests.support.guitarset import (
     BEAT_SECTION,
     CLEANUP_SECTION,
+    FRETBOARD_SECTION,
     SECTION_HEADING,
     SPLIT_SEED,
     SUBSET_SIZE,
@@ -61,32 +64,24 @@ from tests.support.guitarset import (
 
 DOC_PATH = ROOT / "docs" / "evaluation.md"
 
-# Parameter sets searched by --tune. The empty set is the shipped default, which is what
-# --tune selects on train: the calibrated transcription thresholds (onset 0.5, frame 0.22),
-# cleanup duration 0.10 and harmonic ratio 0.6 of step 45. The other candidates step back
-# towards the step-44 point (onset 0.3, frame 0.2, cleanup duration 0.06, harmonic ratio 0.5,
-# the octave ghost rule) so that the search can reject them on train. Only three transcription
-# threshold pairs appear ((0.3, 0.2), (0.5, 0.2) and the shipped (0.5, 0.22)), because every
-# distinct pair costs one transcription per excerpt; cleanup-only candidates reuse the cache.
-# Frame 0.24 and above is left out on purpose: it gains a little note F1 on GuitarSet but drops
-# the synthetic distorted fixture's string/fret accuracy below its baseline, a hard gate. The
-# amplitude floor stays at the shipped 0.10 for the same reason (0.20 wins 0.001 train F1 but
-# costs 0.03 distorted position accuracy), so it is not a candidate.
+# Parameter sets searched by --tune. The empty set is the shipped default. Step 46 tunes the
+# fretboard weights only, so every candidate changes the cost model and nothing else; the
+# transcription thresholds (onset 0.5, frame 0.22), the cleanup values and the beat defaults
+# stay at the step-45 point they were tuned to. The grid is small on purpose (one candidate per
+# modelling question): the weaker/mid/stronger hand-position prior, no string continuity and
+# double continuity, a doubled span penalty and a narrower voicing span. The open-string bonus,
+# the bass-root weight and ``max_states`` are not candidates: the open bonus is a musical prior
+# (the open position must stay attractive but must not own the tab), and GuitarSet excerpts have
+# no bass stem, so the objective cannot see the bass-root cost at all.
 TUNING_CANDIDATES: tuple[dict[str, Any], ...] = (
     {},
-    {"transcription": {"frame_threshold": 0.2}},
-    {"transcription": {"onset_threshold": 0.3, "frame_threshold": 0.2}},
-    {"cleanup": {"min_duration_sec": 0.06}},
-    {"cleanup": {"harmonic_amplitude_ratio": 0.5}},
-    {"cleanup": {"ghost_intervals": [12, 19, 24]}},
-    {
-        "cleanup": {
-            "min_duration_sec": 0.06,
-            "harmonic_amplitude_ratio": 0.5,
-            "ghost_intervals": [12, 19, 24],
-        }
-    },
-    {"cleanup": {"group_window_sec": 0.05}},
+    {"fretboard": {"hand_position_weight": 0.5, "hand_move_weight": 0.5}},
+    {"fretboard": {"hand_position_weight": 1.0}},
+    {"fretboard": {"hand_position_weight": 4.0, "hand_move_weight": 2.0}},
+    {"fretboard": {"string_weight": 0.0}},
+    {"fretboard": {"string_weight": 2.0}},
+    {"fretboard": {"span_weight": 2.0}},
+    {"fretboard": {"max_span": 3}},
 )
 
 
@@ -95,11 +90,17 @@ def tuning_objective(candidates: Sequence[Mapping[str, Any]]) -> str:
 
     A space that only tunes the ``"beat"`` section is selected on ``"beat_f"`` (higher is
     better), because ``"note_f1_clean"`` is measured after cleanup and cannot react to beat
-    knobs. A space that touches ``"cleanup"`` or ``"transcription"`` keeps the note-level
+    knobs. A space that only tunes the ``"fretboard"`` section is selected on
+    ``"position_acc"`` (higher is better), because fingering weights only move notes between
+    strings. A space that touches ``"cleanup"`` or ``"transcription"`` keeps the note-level
     objective, because those knobs change the cleaned notes themselves.
     """
     sections = {section for params in candidates for section in params}
-    return "beat_f" if sections <= {BEAT_SECTION} else TUNING_OBJECTIVE
+    if sections <= {BEAT_SECTION}:
+        return "beat_f"
+    if sections <= {FRETBOARD_SECTION}:
+        return "position_acc"
+    return TUNING_OBJECTIVE
 
 
 def main() -> int:
@@ -219,6 +220,7 @@ def _tune(args: argparse.Namespace, halves: dict[str, list[str]]) -> dict[str, A
     resolved = {
         BEAT_SECTION: asdict(chosen.beat),
         CLEANUP_SECTION: asdict(chosen.cleanup),
+        FRETBOARD_SECTION: asdict(chosen.fretboard),
         TRANSCRIPTION_SECTION: {
             "onset_threshold": chosen.onset_threshold,
             "frame_threshold": chosen.frame_threshold,

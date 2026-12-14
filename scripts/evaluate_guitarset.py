@@ -26,6 +26,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -37,9 +39,11 @@ sys.path.insert(0, str(BACKEND))
 
 from tests.support.guitarset import (
     BEAT_SECTION,
+    CLEANUP_SECTION,
     SECTION_HEADING,
     SPLIT_SEED,
     SUBSET_SIZE,
+    TRANSCRIPTION_SECTION,
     TUNING_HEADING,
     TUNING_OBJECTIVE,
     aggregate,
@@ -57,17 +61,32 @@ from tests.support.guitarset import (
 
 DOC_PATH = ROOT / "docs" / "evaluation.md"
 
-# Parameter sets searched by --tune, wired through the "beat" section (BeatChoiceParams fields).
-# The empty set is the shipped default. Because every candidate only tunes the beat grid, --tune
-# selects on "beat_f" (see tuning_objective); the shipped defaults are the train winner below.
+# Parameter sets searched by --tune. The empty set is the shipped default, which is what
+# --tune selects on train: the calibrated transcription thresholds (onset 0.5, frame 0.22),
+# cleanup duration 0.10 and harmonic ratio 0.6 of step 45. The other candidates step back
+# towards the step-44 point (onset 0.3, frame 0.2, cleanup duration 0.06, harmonic ratio 0.5,
+# the octave ghost rule) so that the search can reject them on train. Only three transcription
+# threshold pairs appear ((0.3, 0.2), (0.5, 0.2) and the shipped (0.5, 0.22)), because every
+# distinct pair costs one transcription per excerpt; cleanup-only candidates reuse the cache.
+# Frame 0.24 and above is left out on purpose: it gains a little note F1 on GuitarSet but drops
+# the synthetic distorted fixture's string/fret accuracy below its baseline, a hard gate. The
+# amplitude floor stays at the shipped 0.10 for the same reason (0.20 wins 0.001 train F1 but
+# costs 0.03 distorted position accuracy), so it is not a candidate.
 TUNING_CANDIDATES: tuple[dict[str, Any], ...] = (
     {},
-    {"beat": {"margin": 0.05}},
-    {"beat": {"margin": 0.20}},
-    {"beat": {"margin": 0.30}},
-    {"beat": {"onset_weight": 2.0, "chord_weight": 1.0}},
-    {"beat": {"onset_weight": 1.0, "chord_weight": 2.0}},
-    {"beat": {"onset_tolerance_sec": 0.10}},
+    {"transcription": {"frame_threshold": 0.2}},
+    {"transcription": {"onset_threshold": 0.3, "frame_threshold": 0.2}},
+    {"cleanup": {"min_duration_sec": 0.06}},
+    {"cleanup": {"harmonic_amplitude_ratio": 0.5}},
+    {"cleanup": {"ghost_intervals": [12, 19, 24]}},
+    {
+        "cleanup": {
+            "min_duration_sec": 0.06,
+            "harmonic_amplitude_ratio": 0.5,
+            "ghost_intervals": [12, 19, 24],
+        }
+    },
+    {"cleanup": {"group_window_sec": 0.05}},
 )
 
 
@@ -76,7 +95,8 @@ def tuning_objective(candidates: Sequence[Mapping[str, Any]]) -> str:
 
     A space that only tunes the ``"beat"`` section is selected on ``"beat_f"`` (higher is
     better), because ``"note_f1_clean"`` is measured after cleanup and cannot react to beat
-    knobs. Any other space keeps the note-level objective.
+    knobs. A space that touches ``"cleanup"`` or ``"transcription"`` keeps the note-level
+    objective, because those knobs change the cleaned notes themselves.
     """
     sections = {section for params in candidates for section in params}
     return "beat_f" if sections <= {BEAT_SECTION} else TUNING_OBJECTIVE
@@ -167,7 +187,12 @@ def main() -> int:
 
 
 def _tune(args: argparse.Namespace, halves: dict[str, list[str]]) -> dict[str, Any]:
-    """Search ``TUNING_CANDIDATES`` on the train half, then report the holdout once."""
+    """Search ``TUNING_CANDIDATES`` on the train half, then report the holdout once.
+
+    One temporary song folder per excerpt holds the decoded audio, and a cache keyed by
+    ``(excerpt, onset threshold, frame threshold)`` keeps the raw notes across candidates, so a
+    cleanup candidate never re-transcribes.
+    """
     train = load_excerpts(args.annotation_dir, names=halves["train"][: args.limit])
     holdout = load_excerpts(args.annotation_dir, names=halves["holdout"][: args.limit])
     objective = tuning_objective(TUNING_CANDIDATES)
@@ -175,19 +200,38 @@ def _tune(args: argparse.Namespace, halves: dict[str, list[str]]) -> dict[str, A
         f"Tuning on {len(train)} train excerpts (objective {objective}), "
         f"then reporting {len(holdout)} holdout excerpts...\n"
     )
-    report = tune_on_train(
-        TUNING_CANDIDATES,
-        evaluate_train=lambda params: evaluate_all(train, args.audio_dir, params=params),
-        evaluate_holdout=lambda params: evaluate_all(holdout, args.audio_dir, params=params),
-        objective=objective,
-    )
-    resolved = asdict(validate_params(report["params"])[BEAT_SECTION])
+    cache: dict[tuple[str, float, float], Any] = {}
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="tabstudio_guitarset_tune_") as tmp:
+        work_dir = Path(tmp)
+        report = tune_on_train(
+            TUNING_CANDIDATES,
+            evaluate_train=lambda params: evaluate_all(
+                train, args.audio_dir, work_dir, params, cache
+            ),
+            evaluate_holdout=lambda params: evaluate_all(
+                holdout, args.audio_dir, work_dir, params, cache
+            ),
+            objective=objective,
+        )
+    wall_seconds = round(time.perf_counter() - started, 1)
+    chosen = validate_params(report["params"])
+    resolved = {
+        BEAT_SECTION: asdict(chosen.beat),
+        CLEANUP_SECTION: asdict(chosen.cleanup),
+        TRANSCRIPTION_SECTION: {
+            "onset_threshold": chosen.onset_threshold,
+            "frame_threshold": chosen.frame_threshold,
+        },
+    }
     return {
         "split_seed": args.split_seed,
         "candidates": len(TUNING_CANDIDATES),
         "objective": objective,
+        "transcriptions": len(cache),
+        "wall_seconds": wall_seconds,
         **report,
-        "resolved": {BEAT_SECTION: resolved},
+        "resolved": resolved,
     }
 
 

@@ -26,8 +26,11 @@ OTHER_STEM = Path("analysis") / "other.flac"
 MIX = Path("audio") / "mix.flac"
 OUTPUT = Path("analysis") / "guitar_presence.json"
 
-# Provisional: a pop song with no guitar measured 0.071. To be calibrated with real
-# guitar songs (Step 22c).
+# Calibrated on the real material available on the development machine: Demucs keeps
+# 0.95-1.00 of the mix energy in the guitar stem for the GuitarSet acoustic-guitar recordings
+# (step 45), while a pop song with no guitar measured 0.071 (2026-12-12). No real band mix with
+# a clear guitar has been measured, so the threshold stays at the old provisional 0.12, which
+# sits in that gap, instead of being moved to the midpoint. Change it only with a real band mix.
 WEAK_RATIO = 0.12
 
 _BLOCK_FRAMES = 1 << 16

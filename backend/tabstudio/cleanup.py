@@ -15,11 +15,12 @@ these rules in this order:
 5. Low root: a harmonic stack of a distorted power chord (root, fifth, octaves, 12th) is
    often transcribed one octave too high because the guitar stem is low-cut. When the
    stack's root is within ``low_root_max_midi``, the result stays on or above the lowest
-   string and there is evidence for the lower root, the whole group moves down an octave.
-   Evidence is a raw note at the lower pitch near the onset (even a quiet or short one that
-   rule 2 dropped) or, for stacks with at least two notes, a ``BassTrack`` whose strongest
-   pitch class at the onset equals the root's pitch class. A single note needs a stronger
-   bass agreement and at least ``low_context_min_groups`` groups within
+   string and the bass confirms the root's pitch class at the onset, the whole group moves
+   down an octave. The bass is required because a quiet raw note at the lower pitch (even
+   one rule 2 dropped) can be a subharmonic artefact of the note itself; it is only used,
+   for single-note groups, as the extra evidence that makes a stack with two or more notes
+   unnecessary. A single note therefore needs both the low raw note and the bass, or a
+   stronger bass agreement with at least ``low_context_min_groups`` groups within
    ``low_context_sec`` that already sit an octave or more below it.
 6. Stacks: a group whose intervals above its root all lie in ``power_stack_intervals``
    and that has a fifth or 12th collapses into the root, its fifth and, if present, the
@@ -40,13 +41,15 @@ Before grouping (after rules 1 and 2) three more pure filters remove transcripti
   ``blip_min_repeats`` times within ``blip_support_sec`` (a tremolo is real, a one-off is noise).
 * Semitone neighbours: a note one semitone from a louder note that starts with it, within
   ``semitone_window_sec``, is a spectral side lobe and is dropped.
-* Octave ghosts: a note one of ``ghost_intervals`` above another note is dropped when it
-  starts within ``ghost_onset_window_sec`` of it, however loud it is, unless the lower
-  note also has a fifth or twelfth (a power-chord stack, which rules 5 to 7 handle); a
-  twelfth is only dropped when clearly quieter than its root. A quieter
-  note more than ``ghost_far_semitones`` above a note that starts with it (a high attack
-  partial) is dropped too, and so is a quiet octave that starts while the lower note
-  still rings, within ``ghost_ring_sec``, or arrives up to ``ghost_near_sec`` before it.
+* Octave ghosts: a note whose interval above another note is one of ``ghost_intervals``
+  (the twelfth by default) is dropped when it starts within ``ghost_onset_window_sec`` of it,
+  however loud it is, unless the lower note also has a fifth or twelfth (a power-chord stack,
+  which rules 5 to 7 handle); a twelfth is only dropped when clearly quieter than its root.
+  A quieter note more than ``ghost_far_semitones`` above a note that starts with it (a high
+  attack partial) is dropped too, and so is a quiet note a ghost interval above one that is
+  still ringing, within ``ghost_ring_sec``, or that arrives up to ``ghost_near_sec`` before it.
+  Octaves are left alone by default: on real recordings a note an octave above another one is
+  usually a played octave line, so dropping it cost more true notes than it removed ghosts.
 
 Empty groups are dropped and the result is sorted by group time.
 """
@@ -72,11 +75,11 @@ _SHARP_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 class CleanupParams:
     """Thresholds and limits used by ``clean_notes``."""
 
-    min_duration_sec: float = 0.06
+    min_duration_sec: float = 0.10
     min_amplitude: float = 0.1
     group_window_sec: float = 0.03
     harmonic_intervals: tuple[int, ...] = (12, 19, 24)
-    harmonic_amplitude_ratio: float = 0.5
+    harmonic_amplitude_ratio: float = 0.6
     power_chord_intervals: tuple[int, ...] = (7, 12)
     max_notes_per_group: int = 6
     max_fret: int = 22
@@ -105,10 +108,14 @@ class CleanupParams:
     drop_semitone_neighbours: bool = True
     semitone_window_sec: float = 0.06
     drop_octave_ghosts: bool = True
-    ghost_intervals: tuple[int, ...] = (12, 19, 24)
+    # Only the twelfth by default: a same-onset octave is often a played octave dyad on real
+    # recordings, and dropping it cost more true notes than it removed ghosts (step 45).
+    ghost_intervals: tuple[int, ...] = (19,)
     ghost_onset_window_sec: float = 0.06
     ghost_twelfth_amplitude_ratio: float = 0.6
     ghost_far_semitones: int = 24
+    # A note that only starts while its root rings is usually a played note; the ghost
+    # intervals above (the twelfth) still catch a decaying string's own partial.
     ghost_near_sec: float = 0.25
     ghost_ring_sec: float = 2.0
     ghost_ring_max_amplitude: float = 0.5
@@ -407,16 +414,18 @@ def _recover_low_roots(
 ) -> list[tuple[float, list[RawNote]]]:
     """Rule 5: move harmonic stacks down an octave when a lower root is evidenced.
 
-    Pass one lowers a stack that has a raw note an octave below near its onset, or that has
-    at least two notes and agrees with the bass pitch class. Pass two lowers a single note
-    that agrees strongly with the bass when enough groups nearby were already low.
+    Pass one lowers a stack that the bass confirms when it has at least two notes or a raw
+    note an octave below near its onset. The bass is required: the raw low note alone can be
+    a subharmonic artefact of the note being lowered. Pass two lowers a single note that
+    agrees strongly with the bass when enough groups nearby were already low.
     """
     result: list[tuple[float, list[RawNote]]] = []
     for onset, group in pending:
         root = min(note.midi for note in group)
-        confirmed = _can_lower(group, lowest_string, params) and (
-            lows.has_note(root - 12, onset)
-            or (len(group) >= 2 and _bass_confirms(bass, onset, root, params.bass_min_share))
+        confirmed = (
+            _can_lower(group, lowest_string, params)
+            and _bass_confirms(bass, onset, root, params.bass_min_share)
+            and (len(group) >= 2 or lows.has_note(root - 12, onset))
         )
         result.append((onset, _lowered(group) if confirmed else group))
     onsets = [onset for onset, _ in result]

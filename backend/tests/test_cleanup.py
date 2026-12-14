@@ -152,8 +152,8 @@ def test_d2_is_kept_in_dropd_and_removed_in_standard() -> None:
 
 
 def test_duration_threshold_is_inclusive() -> None:
-    assert len(clean_notes([RawNote(0.0, 0.06, 52, 0.8)], STANDARD)) == 1
-    assert clean_notes([RawNote(0.0, 0.0599, 52, 0.8)], STANDARD) == []
+    assert len(clean_notes([RawNote(0.0, 0.10, 52, 0.8)], STANDARD)) == 1
+    assert clean_notes([RawNote(0.0, 0.0999, 52, 0.8)], STANDARD) == []
 
 
 def test_amplitude_threshold_is_inclusive() -> None:
@@ -204,11 +204,19 @@ def test_octave_ghost_under_louder_note_is_removed() -> None:
 
 
 def test_ghost_exactly_at_ratio_is_kept() -> None:
-    groups = clean_notes(
-        [_note(52, 0.8), _note(64, 0.4)], STANDARD, CleanupParams(drop_octave_ghosts=False)
-    )
+    params = CleanupParams(harmonic_amplitude_ratio=0.5, drop_octave_ghosts=False)
+    groups = clean_notes([_note(52, 0.8), _note(64, 0.4)], STANDARD, params)
 
     assert _midis(groups[0].notes) == [52, 64]
+
+
+def test_quiet_octave_is_removed_by_the_harmonic_ratio() -> None:
+    # 0.37 / 0.71 ~= 0.52 is below the shipped 0.6 ratio: the synth ramp ghost case.
+    groups = clean_notes(
+        [_note(60, 0.71), _note(72, 0.37)], STANDARD, CleanupParams(ghost_intervals=())
+    )
+
+    assert _midis(groups[0].notes) == [60]
 
 
 @pytest.mark.parametrize("interval", [12, 19, 24])
@@ -472,21 +480,29 @@ def test_octave_only_stack_without_fifth_is_not_collapsed() -> None:
     assert _midis(group.notes) == [40, 52]
 
 
-def test_stack_moves_down_an_octave_when_a_quiet_low_note_exists() -> None:
+def test_quiet_low_note_alone_does_not_move_the_stack_down() -> None:
+    # A raw note an octave below can be a subharmonic artefact of the note itself, so the
+    # octave move needs the bass to confirm the lower root too (step 45).
     raw = [_note(52, 0.6), _note(59, 0.5), _note(40, 0.05, duration=0.02)]
 
-    group = clean_notes(raw, STANDARD)[0]
+    assert _midis(clean_notes(raw, STANDARD)[0].notes) == [52, 59]
+
+
+def test_quiet_low_note_with_bass_confirmation_moves_the_stack_down() -> None:
+    raw = [_note(52, 0.6), _note(59, 0.5), _note(40, 0.05, duration=0.02)]
+
+    group = clean_notes(raw, STANDARD, bass=_bass(4))[0]
 
     assert _midis(group.notes) == [40, 47]
     assert group.chord_name == "E5"
 
 
 def test_low_root_evidence_ignores_notes_far_from_the_onset() -> None:
-    raw = [_note(52, 0.6, start=1.0), _note(59, 0.5, start=1.0), _note(40, 0.2, start=0.5)]
+    raw = [_note(52, 0.6, start=1.0), _note(40, 0.2, start=0.5)]
 
-    groups = clean_notes(raw, STANDARD)
+    groups = clean_notes(raw, STANDARD, bass=_bass(4))
 
-    assert _midis(groups[-1].notes) == [52, 59]
+    assert _midis(groups[-1].notes) == [52]
 
 
 def test_stack_moves_down_when_the_bass_plays_its_pitch_class() -> None:
@@ -542,10 +558,11 @@ def test_single_note_needs_low_context_to_follow_the_bass() -> None:
     assert [group.notes[0].midi for group in in_context] == [40, 40, 40]
 
 
-def test_single_note_with_a_raw_low_note_moves_down_without_bass() -> None:
+def test_single_note_with_a_raw_low_note_needs_the_bass_to_move_down() -> None:
     raw = [_note(52, 0.6), _note(40, 0.04)]
 
-    assert _midis(clean_notes(raw, STANDARD)[0].notes) == [40]
+    assert _midis(clean_notes(raw, STANDARD)[0].notes) == [52]
+    assert _midis(clean_notes(raw, STANDARD, bass=_bass(4))[0].notes) == [40]
 
 
 def test_low_root_recovery_can_be_disabled() -> None:
@@ -605,14 +622,26 @@ def test_register_filter_drops_notes_below_the_lowest_string_and_above_the_top()
     assert [midi for g in clean_notes(raw, STANDARD) for midi in _midis(g.notes)] == [40, 86]
 
 
-def test_louder_octave_ghost_at_the_same_onset_is_dropped() -> None:
+def test_octave_at_the_same_onset_is_kept_by_default() -> None:
+    # The default ghost intervals hold only the twelfth: on real recordings an octave dyad
+    # is a played interval and dropping it cost more true notes than it removed ghosts.
     groups = clean_notes([_note(40, 0.5), _note(52, 0.9)], STANDARD)
+
+    assert _midis(groups[0].notes) == [40, 52]
+
+
+def test_configured_octave_ghost_intervals_drop_a_louder_octave_at_the_same_onset() -> None:
+    params = CleanupParams(ghost_intervals=(12, 19, 24))
+
+    groups = clean_notes([_note(40, 0.5), _note(52, 0.9)], STANDARD, params)
 
     assert _midis(groups[0].notes) == [40]
 
 
-def test_octave_ghost_with_slightly_different_onset_is_dropped() -> None:
-    groups = clean_notes([_note(43, 0.6, start=1.0), _note(55, 0.7, start=1.04)], STANDARD)
+def test_configured_octave_ghost_intervals_drop_an_octave_with_a_later_onset() -> None:
+    params = CleanupParams(ghost_intervals=(12, 19, 24))
+
+    groups = clean_notes([_note(43, 0.6, start=1.0), _note(55, 0.7, start=1.04)], STANDARD, params)
 
     assert len(groups) == 1
     assert _midis(groups[0].notes) == [43]
@@ -639,10 +668,21 @@ def test_quiet_twelfth_over_a_single_note_is_dropped_but_a_loud_one_is_a_stack()
     assert _midis(loud[0].notes) == [40, 47]
 
 
-def test_quiet_octave_starting_while_the_root_rings_is_dropped() -> None:
+def test_quiet_octave_while_the_root_rings_is_kept_by_default() -> None:
+    # A note that starts later than its lower neighbour is a played note, so the ringing
+    # window is off by default (step 45: it deleted real octave lines on GuitarSet).
     raw = [_note(45, 0.6, start=1.0, duration=1.5), _note(57, 0.3, start=1.3, duration=0.4)]
 
     groups = clean_notes(raw, STANDARD)
+
+    assert [_midis(g.notes) for g in groups] == [[45], [57]]
+
+
+def test_configured_ring_window_drops_a_quiet_octave_while_the_root_rings() -> None:
+    raw = [_note(45, 0.6, start=1.0, duration=1.5), _note(57, 0.3, start=1.3, duration=0.4)]
+    params = CleanupParams(ghost_intervals=(12, 19, 24))
+
+    groups = clean_notes(raw, STANDARD, params)
 
     assert [_midis(g.notes) for g in groups] == [[45]]
 
@@ -667,25 +707,32 @@ def test_short_weak_isolated_blip_is_dropped() -> None:
     assert [_midis(g.notes) for g in clean_notes(raw, STANDARD)] == [[40]]
 
 
+def test_short_loud_note_below_the_duration_floor_is_dropped() -> None:
+    assert clean_notes([_note(76, 0.6, duration=0.07)], STANDARD) == []
+
+
 def test_short_weak_note_that_recurs_is_a_tremolo_and_stays() -> None:
     raw = [_note(52, 0.3, start=0.1 * i, duration=0.07) for i in range(4)]
+    params = CleanupParams(min_duration_sec=0.02)
 
-    assert len(clean_notes(raw, STANDARD)) == 4
+    assert len(clean_notes(raw, STANDARD, params)) == 4
 
 
 def test_short_but_loud_note_is_not_a_blip() -> None:
-    assert len(clean_notes([_note(76, 0.6, duration=0.07)], STANDARD)) == 1
+    params = CleanupParams(min_duration_sec=0.02)
+
+    assert len(clean_notes([_note(76, 0.6, duration=0.07)], STANDARD, params)) == 1
 
 
 def test_blip_rule_can_be_disabled() -> None:
-    params = CleanupParams(drop_blips=False)
+    params = CleanupParams(min_duration_sec=0.02, drop_blips=False)
 
     assert len(clean_notes([_note(76, 0.3, duration=0.07)], STANDARD, params)) == 1
 
 
 def test_short_fragment_before_a_longer_note_of_the_same_pitch_is_merged_into_it() -> None:
     raw = [
-        _note(45, 0.3, start=1.0, duration=0.07),
+        _note(45, 0.3, start=1.0, duration=0.12),
         _note(45, 0.5, start=1.06, duration=1.2),
     ]
 
@@ -699,7 +746,7 @@ def test_short_fragment_before_a_longer_note_of_the_same_pitch_is_merged_into_it
 
 def test_far_fragment_only_disappears_and_the_long_note_keeps_its_onset() -> None:
     raw = [
-        _note(45, 0.3, start=1.0, duration=0.07),
+        _note(45, 0.3, start=1.0, duration=0.12),
         _note(45, 0.5, start=1.15, duration=1.2),
     ]
 
@@ -720,15 +767,16 @@ def test_far_high_partial_at_the_onset_of_a_louder_note_is_dropped() -> None:
     assert _midis(groups[0].notes) == [40]
 
 
-def test_octave_that_arrives_just_before_its_louder_root_is_dropped() -> None:
+def test_octave_that_arrives_just_before_its_louder_root_is_dropped_when_configured() -> None:
     raw = [_note(57, 0.3, start=0.9, duration=0.4), _note(45, 0.8, start=1.0)]
+    params = CleanupParams(ghost_intervals=(12, 19, 24))
 
-    assert [_midis(g.notes) for g in clean_notes(raw, STANDARD)] == [[45]]
+    assert [_midis(g.notes) for g in clean_notes(raw, STANDARD, params)] == [[45]]
 
 
 def test_fragment_rule_can_be_disabled() -> None:
     raw = [
-        _note(45, 0.3, start=1.0, duration=0.07),
+        _note(45, 0.3, start=1.0, duration=0.12),
         _note(45, 0.5, start=1.06, duration=1.2),
     ]
 

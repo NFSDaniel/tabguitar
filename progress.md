@@ -287,3 +287,11 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - `HelpModal.tsx` + `en.ts`: lista de scurtături se randează din aceeași sursă (Space, `[`, `]`, ←/→, Escape, PageUp/PageDown/Home/End, Shift+săgeți), grupată pe categorii.
 - Iterația 2 a scos codul mort (`noteAutoScroll` no-op, `getSuspendReason` care amesteca ceasurile) și map-ul cu intrări „toggle" false din `transportKeys.ts`.
 - Poarta: `npm test -- --run` 432 passed (42 fișiere), `typecheck`, `lint`, `build` curate. Verificarea în browser (tras bara → 3 s, PageDown → la fel) rămâne pe utilizator.
+
+### Pasul 45: note false și regula `auto` (2026-12-14) PASS, iterații: 1
+- Praguri reglate **doar pe train** prin `--tune` (obiectiv `note_f1_clean`, 8 candidați, cache pe `(fragment, onset, frame)` → 60 de transcrieri, 102 s): `ONSET_THRESHOLD` 0.3→**0.5**, `FRAME_THRESHOLD` 0.2→**0.22** (`STAGE_VERSION` 2→**3**, deci melodiile importate trebuie reprocesate), `min_duration_sec` 0.06→**0.10**, `harmonic_amplitude_ratio` 0.5→**0.6**, `ghost_intervals` (12,19,24)→**(19,)**. Valorile vechi sunt în docstring-uri.
+- Cauza regresiilor de cleanup (3/30): regula de fantomă de octavă ștergea octave reale care sunau sub o notă încă rezonantă; acum pragul implicit e doar pentru cvintă, iar mutarea low-root cu o octavă cere confirmarea basului.
+- Rezultate (30 fragmente, calea produsului; înainte între paranteze): note F1 brut 0.5375→**0.6755**, după cleanup 0.6228→**0.7827** (train 0.7789 / holdout 0.7866); beat F comp 0.9919, solo 0.7398, tempo 0.69%; cleanup strică **0/30** (cel mai rău −0.021). Toate cele 30 de fragmente au crescut (+0.073…+0.296). Fixture sintetice: clean 1.0, distorted 0.9106 (era 0.8592), ramp 1.0 (era 0.9231); baseline-ul JSON actualizat în sus.
+- Porți: note F1 ≥0.70 ✅ (0.7827), niciun fragment −0.03 ✅, cleanup ≤1/30 ✅ (0/30).
+- `WEAK_RATIO` rămâne **0.12**, documentat ca provizoriu: pe GuitarSet raportul Demucs chitară/mix e 0.95–1.00, pe o melodie fără chitară 0.071, dar nu există niciun mix real de trupă pe mașină ca să fixeze pragul. Testele acoperă ambele capete cu RMS simulat.
+- Poarta: 6 fișiere de test 225 passed; `-m "not slow"` 927 passed + 1 skipped; complet 942 passed + 1 skipped; ruff check + format curate. Evaluarea a fost rerulată de orchestrator: mediile se reproduc (0.7827 / 0.6755 / 0.8658 / 0.69%).

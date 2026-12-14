@@ -19,7 +19,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -35,11 +35,16 @@ from tabstudio.beats import (
     detect_beats,
     plausible_beats,
 )
-from tabstudio.cleanup import NoteGroup, clean_notes
+from tabstudio.cleanup import CleanupParams, NoteGroup, clean_notes
 from tabstudio.fretboard import assign_positions
 from tabstudio.quantize import quantize
 from tabstudio.song_model import TUNINGS, Tuning
-from tabstudio.transcription import RawNote, transcribe_raw
+from tabstudio.transcription import (
+    FRAME_THRESHOLD,
+    ONSET_THRESHOLD,
+    RawNote,
+    transcribe_raw,
+)
 from tests.support.quality import note_f1, position_accuracy
 
 STANDARD = Tuning("standard", TUNINGS["standard"])
@@ -49,6 +54,15 @@ _GUITARSET_STRINGS = 6
 SECTION_HEADING = "## GuitarSet subset"
 TUNING_HEADING = "## Tuning protocol"
 BEAT_SECTION = "beat"
+CLEANUP_SECTION = "cleanup"
+TRANSCRIPTION_SECTION = "transcription"
+TRANSCRIPTION_KNOBS = ("onset_threshold", "frame_threshold")
+_TUPLE_CLEANUP_KNOBS = (
+    "harmonic_intervals",
+    "power_chord_intervals",
+    "power_stack_intervals",
+    "ghost_intervals",
+)
 SUBSET_SIZE = 30
 SPLIT_SEED = 20261214
 TUNING_OBJECTIVE = "note_f1_clean"
@@ -205,29 +219,67 @@ def _seeded_rank(name: str, seed: int) -> str:
     return hashlib.sha256(f"{seed}:{name}".encode()).hexdigest()
 
 
-def validate_params(params: Mapping[str, Any]) -> dict[str, BeatChoiceParams]:
+@dataclass(frozen=True)
+class ResolvedParams:
+    """Validated knobs of the three tunable sections: beat, cleanup and transcription."""
+
+    beat: BeatChoiceParams
+    cleanup: CleanupParams
+    onset_threshold: float
+    frame_threshold: float
+
+    def transcription_key(self) -> tuple[float, float]:
+        """Return the ``(onset, frame)`` pair that decides whether a re-transcription is needed."""
+        return self.onset_threshold, self.frame_threshold
+
+
+def validate_params(params: Mapping[str, Any]) -> ResolvedParams:
     """Resolve a section -> knobs mapping into typed parameters, rejecting unknown names.
 
-    Only the ``"beat"`` section is wired: its keys are the fields of ``BeatChoiceParams``.
-    An empty mapping means every section keeps its defaults, and a section may be omitted.
-    A ``tempo_candidates`` list is converted to a tuple so that runs stay hashable and stable.
+    The three wired sections are ``"beat"`` (fields of ``BeatChoiceParams``), ``"cleanup"``
+    (fields of ``CleanupParams``) and ``"transcription"`` (``"onset_threshold"`` and
+    ``"frame_threshold"``). An empty mapping means every section keeps its defaults, and a
+    section may be omitted. Sequence knobs are converted to tuples so that runs stay hashable
+    and stable, and ``tempo_candidates`` (a beat knob) is converted to a tuple of floats.
 
     Raises:
         ValueError: If a section or a knob name is unknown.
     """
-    unknown_sections = sorted(set(params) - {BEAT_SECTION})
+    sections = {BEAT_SECTION, CLEANUP_SECTION, TRANSCRIPTION_SECTION}
+    unknown_sections = sorted(set(params) - sections)
     if unknown_sections:
-        raise ValueError(f"unknown parameter section(s): {unknown_sections!r}")
+        raise ValueError(
+            f"unknown parameter section(s): {unknown_sections!r}; "
+            f"known sections are {sorted(sections)!r}"
+        )
     beat_kwargs = dict(params.get(BEAT_SECTION, {}))
-    known = {field.name for field in fields(BeatChoiceParams)}
-    unknown_knobs = sorted(set(beat_kwargs) - known)
-    if unknown_knobs:
-        raise ValueError(f"unknown beat parameter(s): {unknown_knobs!r}")
+    beat_known = {field.name for field in fields(BeatChoiceParams)}
+    _reject_unknown(BEAT_SECTION, beat_kwargs, beat_known)
     if "tempo_candidates" in beat_kwargs:
         beat_kwargs["tempo_candidates"] = tuple(
             float(value) for value in beat_kwargs["tempo_candidates"]
         )
-    return {BEAT_SECTION: BeatChoiceParams(**beat_kwargs)}
+    cleanup_kwargs = dict(params.get(CLEANUP_SECTION, {}))
+    cleanup_known = {field.name for field in fields(CleanupParams)}
+    _reject_unknown(CLEANUP_SECTION, cleanup_kwargs, cleanup_known)
+    for knob in _TUPLE_CLEANUP_KNOBS:
+        if knob in cleanup_kwargs:
+            cleanup_kwargs[knob] = tuple(int(value) for value in cleanup_kwargs[knob])
+    transcription_kwargs = dict(params.get(TRANSCRIPTION_SECTION, {}))
+    _reject_unknown(TRANSCRIPTION_SECTION, transcription_kwargs, set(TRANSCRIPTION_KNOBS))
+    return ResolvedParams(
+        beat=BeatChoiceParams(**beat_kwargs),
+        cleanup=CleanupParams(**cleanup_kwargs),
+        onset_threshold=float(transcription_kwargs.get("onset_threshold", ONSET_THRESHOLD)),
+        frame_threshold=float(transcription_kwargs.get("frame_threshold", FRAME_THRESHOLD)),
+    )
+
+
+def _reject_unknown(section: str, knobs: Mapping[str, Any], known: set[str]) -> None:
+    """Raise ``ValueError`` naming the ``section`` knobs that are not in ``known``."""
+    unknown = sorted(set(knobs) - known)
+    if unknown:
+        raise ValueError(f"unknown {section} parameter(s): {unknown!r}; known: {sorted(known)!r}")
 
 
 def tune_on_train(
@@ -315,18 +367,67 @@ def _choice_label(choice: BeatChoice) -> str:
     return "onset" if choice.factor == 1.0 else f"onset x{choice.factor:g}"
 
 
-def evaluate_excerpt(
+@dataclass(frozen=True)
+class ExcerptSource:
+    """One decoded excerpt with the outputs that do not depend on the tuned section.
+
+    The raw notes and the tracker beats only change with the transcription thresholds, so a
+    tuning search over cleanup or beat knobs prepares each excerpt once and reuses it for every
+    candidate. ``onset_threshold``/``frame_threshold`` name the transcription that produced it.
+    """
+
+    excerpt: GuitarSetExcerpt
+    song_dir: Path
+    raw: tuple[RawNote, ...]
+    raw_beats: RawBeats
+    onset_threshold: float
+    frame_threshold: float
+
+
+def prepare_excerpt(
     excerpt: GuitarSetExcerpt,
     audio_path: Path,
     work_dir: Path,
-    params: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Run the downstream pipeline on one excerpt and return its metrics.
+    *,
+    onset_threshold: float = ONSET_THRESHOLD,
+    frame_threshold: float = FRAME_THRESHOLD,
+) -> ExcerptSource:
+    """Decode one excerpt and run the expensive stages that tuning keeps fixed.
 
-    ``params`` maps a section name to knob values, validated by ``validate_params``; only the
-    ``"beat"`` section is wired, to the fields of ``BeatChoiceParams``. The beat grid comes from
-    ``choose_beats`` scored against the cleaned note onsets and the chord changes of the cleaned
-    groups, so ``beat_f`` and ``tempo_error_pct`` measure the product path.
+    The microphone recording becomes ``audio/mix.flac`` and ``stems/guitar.flac`` of a song
+    folder named after the excerpt, so Demucs is bypassed. Basic Pitch and the beat tracker
+    run here; ``evaluate_prepared`` then applies a candidate to the cached raw notes.
+    """
+    song = work_dir / excerpt.name
+    decode_to_canonical(Path(audio_path), song / "audio" / "mix.flac")
+    (song / "stems").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(song / "audio" / "mix.flac", song / "stems" / "guitar.flac")
+    raw = transcribe_raw(
+        song,
+        guitar_source="guitar",
+        onset_threshold=onset_threshold,
+        frame_threshold=frame_threshold,
+    )
+    return ExcerptSource(
+        excerpt=excerpt,
+        song_dir=song,
+        raw=tuple(raw),
+        raw_beats=detect_beats(song),
+        onset_threshold=onset_threshold,
+        frame_threshold=frame_threshold,
+    )
+
+
+def evaluate_prepared(
+    source: ExcerptSource, params: ResolvedParams | Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Score one prepared excerpt with a candidate without transcribing it again.
+
+    ``params`` maps a section name to knob values (validated by ``validate_params``) or is an
+    already resolved set. Cleanup runs with the ``"cleanup"`` knobs and the beat grid comes from
+    ``choose_beats`` with the ``"beat"`` knobs scored against the cleaned note onsets and the
+    chord changes of the cleaned groups, so ``beat_f`` and ``tempo_error_pct`` measure the
+    product path.
 
     Keys: ``note_f1_raw`` (Basic Pitch output), ``note_f1_clean`` (after cleanup),
     ``beat_f`` and ``tempo_error_pct`` (chosen grid, product path), ``beat_f_tracker`` and
@@ -335,35 +436,35 @@ def evaluate_excerpt(
     the annotations) and note counts. ``beat_choice`` is a string diagnostic, not a metric: it
     names the winning candidate (``"tracker"``, ``"x0.5"``, ``"x2"`` or ``"constant"``).
     """
-    beat_params = validate_params({} if params is None else params)[BEAT_SECTION]
+    resolved = (
+        params
+        if isinstance(params, ResolvedParams)
+        else validate_params({} if params is None else params)
+    )
     # The chord-change rule lives in the pipeline, so evaluation measures the product path.
     from tabstudio.pipeline import _chord_change_times
 
-    song = work_dir / excerpt.name
-    decode_to_canonical(Path(audio_path), song / "audio" / "mix.flac")
-    (song / "stems").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(song / "audio" / "mix.flac", song / "stems" / "guitar.flac")
-
-    raw = transcribe_raw(song, guitar_source="guitar")
-    groups = clean_notes(raw, STANDARD)
+    excerpt = source.excerpt
+    tuning = STANDARD
+    raw = list(source.raw)
+    groups = clean_notes(raw, tuning, resolved.cleanup)
     cleaned = [note for group in groups for note in group.notes]
-    raw_beats = detect_beats(song)
     onsets = [group.t for group in groups]
-    tracker_beats = plausible_beats(raw_beats, excerpt.duration_sec, onsets)
+    tracker_beats = plausible_beats(source.raw_beats, excerpt.duration_sec, onsets)
     choice = choose_beats(
-        raw_beats,
+        source.raw_beats,
         excerpt.duration_sec,
         onsets,
         _chord_change_times(groups),
-        beat_params,
+        resolved.beat,
     )
     grid = build_beat_grid(choice.raw, duration=excerpt.duration_sec)
-    predicted = assign_positions(quantize(groups, grid), STANDARD)
+    predicted = assign_positions(quantize(groups, grid), tuning)
 
     perfect_grid = build_beat_grid(
         RawBeats(excerpt.beats, excerpt.downbeats), duration=excerpt.duration_sec
     )
-    perfect = assign_positions(quantize(truth_groups(excerpt.notes), perfect_grid), STANDARD)
+    perfect = assign_positions(quantize(truth_groups(excerpt.notes), perfect_grid), tuning)
 
     truth_notes = _truth_note_dicts(excerpt.notes)
     truth_positions = [(note.string, note.fret) for note in excerpt.notes]
@@ -390,24 +491,61 @@ def evaluate_excerpt(
     }
 
 
+def evaluate_excerpt(
+    excerpt: GuitarSetExcerpt,
+    audio_path: Path,
+    work_dir: Path,
+    params: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Prepare one excerpt and score it with ``params`` (see ``evaluate_prepared``)."""
+    resolved = validate_params({} if params is None else params)
+    source = prepare_excerpt(
+        excerpt,
+        audio_path,
+        work_dir,
+        onset_threshold=resolved.onset_threshold,
+        frame_threshold=resolved.frame_threshold,
+    )
+    return evaluate_prepared(source, resolved)
+
+
 def evaluate_all(
     excerpts: list[GuitarSetExcerpt],
     audio_dir: Path,
     work_dir: Path | None = None,
     params: Mapping[str, Any] | None = None,
+    cache: dict[tuple[str, float, float], ExcerptSource] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Evaluate excerpts and return per-excerpt metrics keyed by excerpt name.
 
     Audio files in ``audio_dir`` are named ``<excerpt>_mic.wav`` (mono microphone mixes
-    shipped in ``audio_mono-mic.zip``). ``params`` is forwarded to every ``evaluate_excerpt``.
+    shipped in ``audio_mono-mic.zip``). ``params`` is forwarded to every excerpt.
+
+    ``cache`` lets a tuning run prepare each excerpt once per transcription threshold pair:
+    the key is ``(excerpt name, onset threshold, frame threshold)``, so candidates that only
+    change cleanup or beat knobs reuse the raw notes and the tracker beats. A cache needs a
+    ``work_dir`` that outlives the calls, because the prepared sources point into it.
     """
+    resolved = validate_params({} if params is None else params)
+    if cache is not None and work_dir is None:
+        raise ValueError("a transcription cache needs a work_dir that outlives the calls")
     results: dict[str, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="tabstudio_guitarset_") as tmp:
         root = Path(tmp) if work_dir is None else work_dir
         for excerpt in excerpts:
-            results[excerpt.name] = evaluate_excerpt(
-                excerpt, audio_dir / f"{excerpt.name}_mic.wav", root, params
-            )
+            key = (excerpt.name, *resolved.transcription_key())
+            source = cache.get(key) if cache is not None else None
+            if source is None:
+                source = prepare_excerpt(
+                    excerpt,
+                    audio_dir / f"{excerpt.name}_mic.wav",
+                    root,
+                    onset_threshold=resolved.onset_threshold,
+                    frame_threshold=resolved.frame_threshold,
+                )
+                if cache is not None:
+                    cache[key] = source
+            results[excerpt.name] = evaluate_prepared(source, resolved)
     return results
 
 
@@ -507,6 +645,37 @@ Notes:
 """
 
 
+def _changed_knobs(resolved: Mapping[str, Any]) -> dict[str, Any]:
+    """Return only the resolved knobs that differ from their typed defaults."""
+    defaults: dict[str, dict[str, Any]] = {
+        BEAT_SECTION: asdict(BeatChoiceParams()),
+        CLEANUP_SECTION: asdict(CleanupParams()),
+        TRANSCRIPTION_SECTION: {
+            "onset_threshold": ONSET_THRESHOLD,
+            "frame_threshold": FRAME_THRESHOLD,
+        },
+    }
+    changed: dict[str, Any] = {}
+    for section, values in resolved.items():
+        if not isinstance(values, Mapping):
+            changed[section] = values
+            continue
+        known = defaults.get(section, {})
+        difference = {
+            key: value for key, value in values.items() if not _same_knob(known.get(key), value)
+        }
+        if difference or section not in defaults:
+            changed[section] = difference
+    return changed
+
+
+def _same_knob(default: Any, value: Any) -> bool:
+    """Compare two knob values, treating lists and tuples with the same items as equal."""
+    if isinstance(default, (list, tuple)) and isinstance(value, (list, tuple)):
+        return list(default) == list(value)
+    return default == value
+
+
 def render_tuning_section(report: dict[str, Any]) -> str:
     """Render the "Tuning protocol" section from a ``tune_on_train`` report plus its split seed."""
     rows: list[str] = []
@@ -516,7 +685,7 @@ def render_tuning_section(report: dict[str, Any]) -> str:
         rows.append(f"| {half} | {len(report[half]['excerpts'])} | {values} |")
     headers = " | ".join(description for _, description in METRICS)
     widths = " | ".join("---" for _ in METRICS)
-    params = json.dumps(report.get("resolved", report["params"]), sort_keys=True)
+    params = json.dumps(_changed_knobs(report.get("resolved", report["params"])), sort_keys=True)
     objective = report.get("objective", TUNING_OBJECTIVE)
     return f"""{TUNING_HEADING}
 
@@ -531,15 +700,22 @@ Protocol:
   with the highest train mean of `{objective}`. Only train metrics are used to choose.
 - The objective follows the candidate sections: a space that only tunes the `beat` section is
   selected on `beat_f` (higher is better), because `note_f1_clean` is measured after cleanup and
-  cannot be changed by beat knobs. Any other space uses `{TUNING_OBJECTIVE}`.
+  cannot be changed by beat knobs. A space that touches `cleanup` or `transcription` uses
+  `{TUNING_OBJECTIVE}` (higher is better).
 - The holdout is evaluated exactly once, after the search, with the chosen candidate. It is
   never evaluated inside the search loop and no parameter is chosen from it.
 - Re-running `--tune` after reading holdout numbers and changing the candidates counts as tuning
   on the holdout; the holdout is then spent and a fresh split seed is needed.
-- The candidate space has {report["candidates"]} candidate(s); the chosen parameters are `{params}`.
-- The wired knobs are the `beat` section (`BeatChoiceParams` fields); the `{{}}` candidate means
-  the shipped defaults. The shipped `BeatChoiceParams` defaults are set to the parameters that
-  `--tune` selects on train, and the resolved values are printed above.
+- The candidate space has {report["candidates"]} candidate(s); the chosen parameters are `{params}`
+  (only knobs that differ from the typed defaults are listed; `{{}}` means the shipped defaults).
+- Each excerpt is transcribed once per `(onset_threshold, frame_threshold)` pair and the raw
+  notes are reused by every candidate that keeps the thresholds, so cleanup knobs cost only the
+  cheap downstream stages. The search ran {report.get("transcriptions", "?")} transcriptions
+  (train plus the single holdout pass) and took {report.get("wall_seconds", "?")} s of wall time.
+- The wired knobs are the `beat` section (`BeatChoiceParams` fields), the `cleanup` section
+  (`CleanupParams` fields) and `onset_threshold` / `frame_threshold` in `transcription`. The `{{}}`
+  candidate means the shipped defaults. The shipped defaults are the ones `--tune` selects on
+  train, and the resolved values are printed above.
 - `--split train|holdout` measures one half on its own for diagnosis; `--split-seed` overrides
   the seed (changing it creates a new split, so it counts as a new holdout).
 

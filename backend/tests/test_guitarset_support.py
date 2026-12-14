@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 from tabstudio.beats import BeatChoiceParams, RawBeats
-from tabstudio.cleanup import NoteGroup
-from tabstudio.transcription import RawNote
+from tabstudio.cleanup import CleanupParams, NoteGroup
+from tabstudio.transcription import FRAME_THRESHOLD, ONSET_THRESHOLD, RawNote
 from tests.support import guitarset
 from tests.support.guitarset import (
     BEAT_SECTION,
+    CLEANUP_SECTION,
+    TRANSCRIPTION_SECTION,
     TUNING_HEADING,
+    ExcerptSource,
     GuitarSetExcerpt,
     GuitarSetNote,
+    ResolvedParams,
     aggregate,
     evaluate_all,
     excerpt_parts,
@@ -334,23 +339,60 @@ def test_tune_on_train_rejects_empty_candidates() -> None:
 
 
 def test_validate_params_accepts_the_defaults() -> None:
-    assert validate_params({}) == {BEAT_SECTION: BeatChoiceParams()}
+    resolved = validate_params({})
+
+    assert resolved == ResolvedParams(
+        beat=BeatChoiceParams(),
+        cleanup=CleanupParams(),
+        onset_threshold=ONSET_THRESHOLD,
+        frame_threshold=FRAME_THRESHOLD,
+    )
 
 
 def test_validate_params_resolves_beat_knobs() -> None:
     resolved = validate_params({"beat": {"margin": 0.05, "tempo_candidates": [0.5, 2.0]}})
 
-    assert resolved == {BEAT_SECTION: BeatChoiceParams(margin=0.05, tempo_candidates=(0.5, 2.0))}
+    assert resolved.beat == BeatChoiceParams(margin=0.05, tempo_candidates=(0.5, 2.0))
+
+
+def test_validate_params_resolves_cleanup_knobs_as_tuples() -> None:
+    resolved = validate_params({"cleanup": {"min_duration_sec": 0.10, "ghost_intervals": [12, 19]}})
+
+    assert resolved.cleanup.min_duration_sec == pytest.approx(0.10)
+    assert resolved.cleanup.ghost_intervals == (12, 19)
+    assert resolved.cleanup.min_amplitude == CleanupParams().min_amplitude
+
+
+def test_validate_params_resolves_transcription_knobs() -> None:
+    resolved = validate_params({"transcription": {"onset_threshold": 0.4, "frame_threshold": 0.3}})
+
+    assert resolved.onset_threshold == pytest.approx(0.4)
+    assert resolved.frame_threshold == pytest.approx(0.3)
+    assert resolved.transcription_key() == (0.4, 0.3)
+
+
+def test_validate_params_keeps_sections_independent() -> None:
+    resolved = validate_params(
+        {"cleanup": {"min_amplitude": 0.0}, "transcription": {"onset_threshold": 0.4}}
+    )
+
+    assert resolved.cleanup.min_amplitude == pytest.approx(0.0)
+    assert resolved.beat == BeatChoiceParams()
+    assert resolved.onset_threshold == pytest.approx(0.4)
 
 
 def test_validate_params_refuses_an_unknown_section() -> None:
     with pytest.raises(ValueError, match="unknown parameter section"):
-        validate_params({"cleanup": {"min_amplitude": 0.2}})
+        validate_params({"fretboard": {"max_fret": 19}})
 
 
 def test_validate_params_refuses_an_unknown_knob() -> None:
     with pytest.raises(ValueError, match="unknown beat parameter"):
         validate_params({"beat": {"gain": 2.0}})
+    with pytest.raises(ValueError, match="unknown cleanup parameter"):
+        validate_params({"cleanup": {"gain": 2.0}})
+    with pytest.raises(ValueError, match="unknown transcription parameter"):
+        validate_params({"transcription": {"gain": 2.0}})
 
 
 def test_tune_on_train_refuses_an_unknown_candidate_before_reporting() -> None:
@@ -362,27 +404,142 @@ def test_tune_on_train_refuses_an_unknown_candidate_before_reporting() -> None:
         tune_on_train([{"gain": 2.0}], evaluate, evaluate)
 
 
-def test_evaluate_all_forwards_params_to_every_excerpt(
+def test_evaluate_all_reuses_the_transcription_across_cleanup_candidates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[object] = []
+    prepared: list[tuple[str, float, float]] = []
+    evaluated: list[object] = []
 
-    def fake_excerpt(
+    def fake_prepare(
         excerpt: GuitarSetExcerpt,
         audio_path: Path,
         work_dir: Path,
-        params: object = None,
-    ) -> dict[str, float]:
-        seen.append(params)
+        *,
+        onset_threshold: float,
+        frame_threshold: float,
+    ) -> ExcerptSource:
+        prepared.append((excerpt.name, onset_threshold, frame_threshold))
+        return ExcerptSource(
+            excerpt=excerpt,
+            song_dir=work_dir / excerpt.name,
+            raw=(),
+            raw_beats=RawBeats(beats=(), downbeats=()),
+            onset_threshold=onset_threshold,
+            frame_threshold=frame_threshold,
+        )
+
+    def fake_evaluate(source: ExcerptSource, params: object = None) -> dict[str, float]:
+        evaluated.append(params)
         return {"note_f1_clean": 0.5}
 
-    monkeypatch.setattr(guitarset, "evaluate_excerpt", fake_excerpt)
-    params = {"beat": {"margin": 0.05}}
+    monkeypatch.setattr(guitarset, "prepare_excerpt", fake_prepare)
+    monkeypatch.setattr(guitarset, "evaluate_prepared", fake_evaluate)
+    cache: dict[tuple[str, float, float], ExcerptSource] = {}
+    excerpt = _excerpt()
 
-    results = evaluate_all([_excerpt()], tmp_path, tmp_path, params)
+    first = evaluate_all([excerpt], tmp_path, tmp_path, {"cleanup": {"min_amplitude": 0.1}}, cache)
+    second = evaluate_all([excerpt], tmp_path, tmp_path, {"cleanup": {"min_amplitude": 0.2}}, cache)
 
-    assert seen == [params]
-    assert results == {"00_Rock1-90-C_comp": {"note_f1_clean": 0.5}}
+    assert first == second == {"00_Rock1-90-C_comp": {"note_f1_clean": 0.5}}
+    assert len(prepared) == 1
+    assert len(evaluated) == 2
+    assert set(cache) == {(excerpt.name, ONSET_THRESHOLD, FRAME_THRESHOLD)}
+
+
+def test_evaluate_all_re_transcribes_when_the_thresholds_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepared: list[tuple[float, float]] = []
+
+    def fake_prepare(
+        excerpt: GuitarSetExcerpt,
+        audio_path: Path,
+        work_dir: Path,
+        *,
+        onset_threshold: float,
+        frame_threshold: float,
+    ) -> ExcerptSource:
+        prepared.append((onset_threshold, frame_threshold))
+        return ExcerptSource(
+            excerpt=excerpt,
+            song_dir=work_dir / excerpt.name,
+            raw=(),
+            raw_beats=RawBeats(beats=(), downbeats=()),
+            onset_threshold=onset_threshold,
+            frame_threshold=frame_threshold,
+        )
+
+    monkeypatch.setattr(guitarset, "prepare_excerpt", fake_prepare)
+    monkeypatch.setattr(guitarset, "evaluate_prepared", lambda source, params=None: {})
+    cache: dict[tuple[str, float, float], ExcerptSource] = {}
+
+    evaluate_all([_excerpt()], tmp_path, tmp_path, {}, cache)
+    evaluate_all([_excerpt()], tmp_path, tmp_path, {}, cache)
+    evaluate_all(
+        [_excerpt()], tmp_path, tmp_path, {"transcription": {"onset_threshold": 0.4}}, cache
+    )
+
+    assert prepared == [(ONSET_THRESHOLD, FRAME_THRESHOLD), (0.4, FRAME_THRESHOLD)]
+
+
+def test_evaluate_all_refuses_a_cache_without_a_work_dir(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="cache needs a work_dir"):
+        evaluate_all([_excerpt()], tmp_path, cache={})
+
+
+def test_prepare_excerpt_passes_the_thresholds_to_transcription(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, float]] = []
+
+    def fake_decode(src: Path, dst_flac: Path, max_duration_sec: float = 0.0) -> None:
+        dst_flac.parent.mkdir(parents=True, exist_ok=True)
+        dst_flac.write_bytes(b"fake audio")
+
+    def fake_transcribe(song: Path, *, guitar_source: str, **kwargs: float) -> list[RawNote]:
+        seen.append({"guitar_source": guitar_source, **kwargs})
+        return [RawNote(0.0, 0.2, 60, 0.9)]
+
+    monkeypatch.setattr(guitarset, "decode_to_canonical", fake_decode)
+    monkeypatch.setattr(guitarset, "transcribe_raw", fake_transcribe)
+    monkeypatch.setattr(guitarset, "detect_beats", lambda song: RawBeats((), ()))
+
+    source = guitarset.prepare_excerpt(
+        _excerpt(), tmp_path / "mic.wav", tmp_path, onset_threshold=0.4, frame_threshold=0.3
+    )
+
+    assert seen == [{"guitar_source": "guitar", "onset_threshold": 0.4, "frame_threshold": 0.3}]
+    assert source.onset_threshold == 0.4
+    assert source.frame_threshold == 0.3
+
+
+def test_evaluate_prepared_applies_cleanup_params() -> None:
+    source = ExcerptSource(
+        excerpt=GuitarSetExcerpt(
+            name="00_Rock1-90-C_comp",
+            notes=(GuitarSetNote(0.0, 0.3, 60, 5, 1), GuitarSetNote(0.5, 0.3, 62, 5, 3)),
+            beats=(0.0, 0.5),
+            downbeats=(0.0,),
+            tempo_bpm=120.0,
+            duration_sec=1.0,
+            skipped_notes=0,
+        ),
+        song_dir=Path("unused"),
+        raw=(
+            RawNote(0.0, 0.3, 60, 0.9),
+            RawNote(0.5, 0.53, 62, 0.9),
+        ),
+        raw_beats=RawBeats(beats=(0.0, 0.5), downbeats=(0.0,)),
+        onset_threshold=ONSET_THRESHOLD,
+        frame_threshold=FRAME_THRESHOLD,
+    )
+
+    short_kept = guitarset.evaluate_prepared(source, {"cleanup": {"min_duration_sec": 0.02}})
+    short_dropped = guitarset.evaluate_prepared(source, {"cleanup": {"min_duration_sec": 0.06}})
+
+    assert short_kept["estimated_notes"] == 2
+    assert short_dropped["estimated_notes"] == 1
+    assert short_dropped["note_f1_clean"] < short_kept["note_f1_clean"]
 
 
 def test_evaluate_excerpt_beat_params_change_the_measured_grid(
@@ -398,8 +555,8 @@ def test_evaluate_excerpt_beat_params_change_the_measured_grid(
     ]
     tracker = RawBeats(beats=tuple(float(k) for k in range(9)), downbeats=(0.0, 4.0))
     monkeypatch.setattr(guitarset, "decode_to_canonical", fake_decode)
-    monkeypatch.setattr(guitarset, "transcribe_raw", lambda song, guitar_source: [])
-    monkeypatch.setattr(guitarset, "clean_notes", lambda raw, tuning: groups)
+    monkeypatch.setattr(guitarset, "transcribe_raw", lambda song, guitar_source, **kwargs: [])
+    monkeypatch.setattr(guitarset, "clean_notes", lambda raw, tuning, params=None: groups)
     monkeypatch.setattr(guitarset, "detect_beats", lambda song: tracker)
     excerpt = GuitarSetExcerpt(
         name="00_Rock1-90-C_comp",
@@ -452,6 +609,64 @@ def test_render_tuning_section_lists_both_halves() -> None:
     assert "highest train mean of `beat_f`" in section
     assert "| train | 1 |" in section
     assert "| holdout | 1 |" in section
-    assert 'The candidate space has 2 candidate(s); the chosen parameters are `{"gain": 2.0}`.' in (
+    assert 'The candidate space has 2 candidate(s); the chosen parameters are `{"gain": 2.0}`' in (
         section
     )
+    assert "only knobs that differ from the typed defaults" in section
+
+
+def _script_module():
+    """Import ``scripts/evaluate_guitarset.py`` as a module without running ``main``."""
+    import importlib.util
+
+    path = Path(__file__).parents[2] / "scripts" / "evaluate_guitarset.py"
+    spec = importlib.util.spec_from_file_location("evaluate_guitarset_script", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_tuning_objective_follows_the_candidate_sections() -> None:
+    script = _script_module()
+
+    assert script.tuning_objective([{}]) == "beat_f"
+    assert script.tuning_objective([{}, {"beat": {"margin": 0.1}}]) == "beat_f"
+    assert script.tuning_objective([{"cleanup": {"min_amplitude": 0.2}}]) == "note_f1_clean"
+    assert script.tuning_objective([{"transcription": {"onset_threshold": 0.4}}]) == (
+        "note_f1_clean"
+    )
+    assert script.tuning_objective([{"beat": {"margin": 0.1}, "cleanup": {}}]) == "note_f1_clean"
+
+
+def test_render_tuning_section_lists_only_changed_knobs() -> None:
+    resolved = {
+        BEAT_SECTION: asdict(BeatChoiceParams()),
+        CLEANUP_SECTION: asdict(CleanupParams()),
+        TRANSCRIPTION_SECTION: {
+            "onset_threshold": ONSET_THRESHOLD,
+            "frame_threshold": FRAME_THRESHOLD,
+        },
+    }
+    metrics = {
+        "note_f1_raw": 0.5,
+        "note_f1_clean": 0.6,
+        "beat_f": 0.9,
+        "beat_f_tracker": 0.8,
+        "tempo_error_pct": 1.5,
+        "tempo_error_pct_tracker": 3.0,
+        "position_acc": 0.4,
+        "position_acc_perfect_notes": 0.8,
+    }
+    report = {
+        "split_seed": 20261214,
+        "candidates": 1,
+        "objective": "note_f1_clean",
+        "params": {},
+        "resolved": resolved,
+        "train": {"mean": metrics, "excerpts": {"00_Rock1-90-C_comp": metrics}},
+        "holdout": {"mean": metrics, "excerpts": {"01_Rock1-90-C_solo": metrics}},
+    }
+
+    section = render_tuning_section(report)
+
+    assert "the chosen parameters are `{}`" in section

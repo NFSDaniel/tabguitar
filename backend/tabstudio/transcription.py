@@ -25,11 +25,16 @@ from tabstudio.stages import StageStore
 
 GuitarSource = Literal["auto", "guitar", "guitar+other", "melodic", "mix"]
 
-ONSET_THRESHOLD = 0.3
-FRAME_THRESHOLD = 0.2
+# Tuned on the GuitarSet train half (plan step 45): a higher onset threshold removes the
+# low-confidence false positives of real-guitar recordings; a slightly higher frame threshold
+# drops the weak notes whose pitch confidence never settles, which left more octave and melody
+# notes intact than the old cleanup had to delete.
+ONSET_THRESHOLD = 0.5
+FRAME_THRESHOLD = 0.22
 MIN_NOTE_LENGTH_MS = 50.0
 NOTES_RAW_FORMAT_VERSION = 1
-STAGE_VERSION = 2
+# v3: calibrated onset 0.5 and frame 0.22 thresholds (v2: melodic/mix sources).
+STAGE_VERSION = 3
 
 _GUITAR_SOURCES: tuple[str, ...] = get_args(GuitarSource)
 _CONCRETE_SOURCES: tuple[str, ...] = get_args(ConcreteGuitarSource)
@@ -52,23 +57,35 @@ class RawNote:
     amplitude: float
 
 
-def transcribe_raw(song_dir: Path, *, guitar_source: GuitarSource) -> list[RawNote]:
+def transcribe_raw(
+    song_dir: Path,
+    *,
+    guitar_source: GuitarSource,
+    onset_threshold: float = ONSET_THRESHOLD,
+    frame_threshold: float = FRAME_THRESHOLD,
+) -> list[RawNote]:
     """Transcribe the chosen stem mix of ``song_dir`` and store the raw notes as JSON.
 
     With ``"auto"`` the source is chosen via ``resolve_guitar_source``; ``"guitar+other"``
     adds ``analysis/other.flac`` and ``"melodic"`` adds ``stems/rest.flac`` and
     ``stems/vocals.flac``; ``"mix"`` transcribes the full ``audio/mix.flac``. The resolved source is recorded in ``analysis/notes_raw.json``.
+    ``onset_threshold`` and ``frame_threshold`` are forwarded to Basic Pitch; the defaults are
+    the module constants that the pipeline caches on.
     The notes are sorted by (start, midi, end), written atomically to
     ``analysis/notes_raw.json`` and returned. The temporary WAV is removed on success
     and on failure.
 
     Raises:
-        ValueError: If ``guitar_source`` is unknown or the stems differ in sample rate.
+        ValueError: If ``guitar_source`` is unknown, a threshold is outside ``[0, 1]`` or
+            the stems differ in sample rate.
         FileNotFoundError: If a required stem file is missing.
         ModelMissingError: If the Basic Pitch model file is not available offline.
     """
     if guitar_source not in _GUITAR_SOURCES:
         raise ValueError(f"guitar_source must be one of {_GUITAR_SOURCES}, got {guitar_source!r}")
+    for name, value in (("onset_threshold", onset_threshold), ("frame_threshold", frame_threshold)):
+        if not 0.0 <= value <= 1.0:
+            raise ValueError(f"{name} must be in [0, 1], got {value!r}")
     song = Path(song_dir)
     resolved_source: ConcreteGuitarSource = (
         resolve_guitar_source(song) if guitar_source == "auto" else guitar_source
@@ -84,8 +101,8 @@ def transcribe_raw(song_dir: Path, *, guitar_source: GuitarSource) -> list[RawNo
         _, _, note_events = inference.predict(
             wav_path,
             model_path,
-            onset_threshold=ONSET_THRESHOLD,
-            frame_threshold=FRAME_THRESHOLD,
+            onset_threshold=onset_threshold,
+            frame_threshold=frame_threshold,
             minimum_note_length=MIN_NOTE_LENGTH_MS,
             melodia_trick=True,
         )
@@ -99,8 +116,8 @@ def transcribe_raw(song_dir: Path, *, guitar_source: GuitarSource) -> list[RawNo
     payload = {
         "format_version": NOTES_RAW_FORMAT_VERSION,
         "guitar_source": resolved_source,
-        "onset_threshold": ONSET_THRESHOLD,
-        "frame_threshold": FRAME_THRESHOLD,
+        "onset_threshold": onset_threshold,
+        "frame_threshold": frame_threshold,
         "min_note_length_ms": MIN_NOTE_LENGTH_MS,
         "notes": [
             {"start": note.start, "end": note.end, "midi": note.midi, "amplitude": note.amplitude}

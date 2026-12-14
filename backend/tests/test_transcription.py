@@ -121,10 +121,41 @@ def test_predict_receives_thresholds_and_model_path(
     transcribe_raw(song, guitar_source="guitar")
 
     assert record["args"][1] == basic_pitch_model_path()
-    assert record["kwargs"]["onset_threshold"] == 0.3
-    assert record["kwargs"]["frame_threshold"] == 0.2
+    assert record["kwargs"]["onset_threshold"] == ONSET_THRESHOLD
+    assert record["kwargs"]["frame_threshold"] == FRAME_THRESHOLD
     assert record["kwargs"]["minimum_note_length"] == 50.0
     assert record["kwargs"]["melodia_trick"] is True
+
+
+def test_explicit_thresholds_reach_predict_and_the_notes_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    song = _make_song(tmp_path)
+    record: dict[str, Any] = {}
+    _install_fake_predict(monkeypatch, _OUT_OF_ORDER_EVENTS, record=record)
+
+    transcribe_raw(song, guitar_source="guitar", onset_threshold=0.4, frame_threshold=0.3)
+
+    assert record["kwargs"]["onset_threshold"] == 0.4
+    assert record["kwargs"]["frame_threshold"] == 0.3
+    payload = json.loads((song / "analysis" / "notes_raw.json").read_text(encoding="utf-8"))
+    assert payload["onset_threshold"] == 0.4
+    assert payload["frame_threshold"] == 0.3
+
+
+@pytest.mark.parametrize(
+    ("keyword", "value"),
+    [("onset_threshold", 1.5), ("onset_threshold", -0.1), ("frame_threshold", 2.0)],
+)
+def test_invalid_thresholds_are_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, keyword: str, value: float
+) -> None:
+    song = _make_song(tmp_path)
+    _install_fake_predict(monkeypatch, _OUT_OF_ORDER_EVENTS)
+
+    with pytest.raises(ValueError, match=keyword):
+        transcribe_raw(song, guitar_source="guitar", **{keyword: value})
+    assert not (song / "analysis" / "notes_raw.json").exists()
 
 
 def test_temporary_wav_exists_during_predict_and_is_removed_after(

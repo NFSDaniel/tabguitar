@@ -142,3 +142,12 @@ def test_resolve_keeps_melodic_when_the_melodic_stems_are_missing(tmp_path: Path
     song = _song(tmp_path, guitar_amp=0.01, mix_amp=1.0, other_amp=0.0)
 
     assert resolve_guitar_source(song) == "melodic"
+
+
+def test_calibration_points_straddle_the_threshold() -> None:
+    # Measured on this machine: GuitarSet acoustic-guitar recordings keep 0.95-1.00 of the mix
+    # energy in the guitar stem after Demucs; a pop song with no guitar measured 0.071.
+    assert measure(0.946, 1.0).weak is False
+    assert measure(1.005, 1.0).weak is False
+    assert measure(0.071, 1.0).weak is True
+    assert 0.071 < WEAK_RATIO < 0.946

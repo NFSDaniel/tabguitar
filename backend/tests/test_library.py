@@ -1,6 +1,7 @@
 """Tests for tabstudio.library. Every test uses a temporary data directory."""
 
 import dataclasses
+import json
 import math
 import sqlite3
 import threading
@@ -145,7 +146,7 @@ def test_rebuild_after_deleting_database(data_dir: Path) -> None:
     _write_song_folder(_song("aaaa1111", "First"))
     _write_song_folder(_song("bbbb2222", "Second"))
     assert library.rebuild_index() == 2
-    library.update("aaaa1111", last_position_sec=42.0)
+    library.update("aaaa1111", last_position_sec=42.0, last_speed=0.75)
 
     paths.db_path().unlink()
     assert library.rebuild_index() == 2
@@ -153,8 +154,9 @@ def test_rebuild_after_deleting_database(data_dir: Path) -> None:
 
     row = library.get("aaaa1111")
     assert row is not None
-    assert row["last_position_sec"] == pytest.approx(0)
-    assert row["last_speed"] == pytest.approx(1)
+    # Position and speed now survive via playback.json
+    assert row["last_position_sec"] == pytest.approx(42.0)
+    assert row["last_speed"] == pytest.approx(0.75)
 
 
 def test_rebuild_keeps_playback_state_of_indexed_songs(data_dir: Path) -> None:
@@ -471,3 +473,100 @@ def test_update_with_lone_surrogate_leaves_row_and_song_json_unchanged(
 
     assert (folder / "song.json").read_bytes() == before_json
     assert library.get("aaaa1111") == before_row
+
+
+# Durable playback state (playback.json)
+
+
+def test_playback_json_written_on_position_update(data_dir: Path) -> None:
+    """Updating last_position_sec/last_speed writes playback.json atomically."""
+    folder = _write_song_folder(_song("aaaa1111", "Test"))
+    library.rebuild_index()
+
+    assert library.update("aaaa1111", last_position_sec=42.5, last_speed=0.75) is True
+
+    playback_path = folder / "playback.json"
+    assert playback_path.is_file()
+    data = json.loads(playback_path.read_text(encoding="utf-8"))
+    assert data["last_position_sec"] == pytest.approx(42.5)
+    assert data["last_speed"] == pytest.approx(0.75)
+
+
+def test_playback_json_survives_database_deletion_and_rebuild(data_dir: Path) -> None:
+    """Position and speed survive deleting library.db and rebuilding."""
+    _write_song_folder(_song("aaaa1111", "Test"))
+    library.rebuild_index()
+    library.update("aaaa1111", last_position_sec=123.4, last_speed=1.25)
+
+    # Delete the database
+    paths.db_path().unlink()
+
+    # Rebuild index
+    assert library.rebuild_index() == 1
+
+    row = library.get("aaaa1111")
+    assert row is not None
+    assert row["last_position_sec"] == pytest.approx(123.4)
+    assert row["last_speed"] == pytest.approx(1.25)
+
+
+def test_playback_json_read_on_register_for_new_song(data_dir: Path) -> None:
+    """register() reads playback.json for a song not yet in the index."""
+    folder = _write_song_folder(_song("aaaa1111", "Test"))
+    # Manually write playback.json (simulating a previous run)
+    playback_path = folder / "playback.json"
+    playback_path.write_text(
+        json.dumps({"last_position_sec": 99.0, "last_speed": 0.5}), encoding="utf-8"
+    )
+
+    # Register without prior index entry
+    library.register(_song("aaaa1111", "Test"))
+
+    row = library.get("aaaa1111")
+    assert row is not None
+    assert row["last_position_sec"] == pytest.approx(99.0)
+    assert row["last_speed"] == pytest.approx(0.5)
+
+
+def test_corrupt_playback_json_falls_back_to_defaults(data_dir: Path) -> None:
+    """Corrupt or unreadable playback.json yields defaults (0, 1) and never raises."""
+    folder = _write_song_folder(_song("aaaa1111", "Test"))
+
+    # Case 1: Invalid JSON
+    (folder / "playback.json").write_text("{not valid json", encoding="utf-8")
+    library.rebuild_index()
+    row = library.get("aaaa1111")
+    assert row is not None
+    assert row["last_position_sec"] == pytest.approx(0)
+    assert row["last_speed"] == pytest.approx(1)
+
+    # Case 2: Missing file
+    (folder / "playback.json").unlink()
+    paths.db_path().unlink()
+    library.rebuild_index()
+    row = library.get("aaaa1111")
+    assert row is not None
+    assert row["last_position_sec"] == pytest.approx(0)
+    assert row["last_speed"] == pytest.approx(1)
+
+    # Case 3: Out-of-range values
+    (folder / "playback.json").write_text(
+        json.dumps({"last_position_sec": -1, "last_speed": 100}), encoding="utf-8"
+    )
+    paths.db_path().unlink()
+    library.rebuild_index()
+    row = library.get("aaaa1111")
+    assert row is not None
+    assert row["last_position_sec"] == pytest.approx(0)
+    assert row["last_speed"] == pytest.approx(1)
+
+    # Case 4: Non-numeric values
+    (folder / "playback.json").write_text(
+        json.dumps({"last_position_sec": "abc", "last_speed": "xyz"}), encoding="utf-8"
+    )
+    paths.db_path().unlink()
+    library.rebuild_index()
+    row = library.get("aaaa1111")
+    assert row is not None
+    assert row["last_position_sec"] == pytest.approx(0)
+    assert row["last_speed"] == pytest.approx(1)

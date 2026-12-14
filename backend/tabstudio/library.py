@@ -2,9 +2,10 @@
 
 Each song folder holds a ``song.json`` that is the source of truth. The
 ``library.db`` file in the data directory only caches the fields the song list
-needs. The playback position and speed live only in the index, so
-``rebuild_index`` keeps them for songs that are still present and falls back to
-the defaults for songs it has never seen.
+needs. The playback position and speed live in the index *and* in a per-song
+``playback.json`` file, so deleting ``library.db`` and rebuilding loses nothing.
+A corrupt or unreadable ``playback.json`` falls back to the defaults (0 s, 1x)
+and never raises.
 
 Write operations run under one module-level lock, so threads of this process
 never interleave a song.json read-modify-write or a rebuild with other writes.
@@ -13,11 +14,13 @@ never interleave a song.json read-modify-write or a rebuild with other writes.
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import math
 import os
 import shutil
 import sqlite3
+import tempfile
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -40,6 +43,9 @@ logger = logging.getLogger(__name__)
 # A song folder is renamed to this suffix before it is removed, so a removal that fails
 # half way never leaves a folder that looks like a song. rebuild_index purges leftovers.
 TRASH_SUFFIX = ".deleting"
+
+# Per-song playback state file (position + speed). Written atomically.
+PLAYBACK_FILE = "playback.json"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS songs (
@@ -205,6 +211,63 @@ def _write_meta_to_song_json(song_id: str, changes: dict[str, str]) -> None:
     song_model.save_song(dataclasses.replace(song, meta=meta), manifest)
 
 
+def _playback_path(song_id: str) -> Path:
+    """Return the path to the playback.json file for a song."""
+    return paths.song_dir(song_id) / PLAYBACK_FILE
+
+
+def _read_playback(song_id: str) -> tuple[float, float]:
+    """Read playback position and speed from ``playback.json``.
+
+    Returns (0.0, 1.0) if the file is missing, unreadable, corrupt, or contains
+    invalid values. Never raises.
+    """
+    path = _playback_path(song_id)
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return 0.0, 1.0
+    try:
+        position = float(data.get("last_position_sec", 0))
+        speed = float(data.get("last_speed", 1))
+    except (TypeError, ValueError):
+        return 0.0, 1.0
+    if not (0 <= position <= MAX_POSITION_SEC):
+        return 0.0, 1.0
+    if not (0 < speed <= MAX_SPEED):
+        return 0.0, 1.0
+    return position, speed
+
+
+def _write_playback(song_id: str, position: float, speed: float) -> None:
+    """Atomically write ``playback.json`` for a song.
+
+    Uses a temporary file and atomic rename (os.replace) so a partial write is
+    never visible. Failures are logged but not raised — the database remains the
+    authoritative source.
+    """
+    path = _playback_path(song_id)
+    data = json.dumps(
+        {"last_position_sec": position, "last_speed": speed},
+        separators=(",", ":"),
+    )
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{PLAYBACK_FILE}.", suffix=".tmp")
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError as exc:
+        logger.warning("Cannot write playback.json for %s: %s", song_id, exc)
+
+
 def _scan_library() -> list[dict[str, Any]]:
     """Return index rows for every valid song folder, skipping broken ones."""
     root = paths.library_dir()
@@ -231,8 +294,10 @@ def _scan_library() -> list[dict[str, Any]]:
 def register(song: Song) -> None:
     """Add or refresh the index row of ``song``.
 
-    The playback position and speed of an existing row are kept. Nothing is
-    indexed if the id is invalid.
+    The playback position and speed of an existing row are kept. For a new song,
+    the values are read from ``playback.json`` (if present) so that deleting
+    ``library.db`` and re-registering loses nothing. Nothing is indexed if the
+    id is invalid.
 
     Raises:
         ValueError: If ``song.song_id`` is not a valid song id.
@@ -240,7 +305,16 @@ def register(song: Song) -> None:
     _validated_id(song.song_id)
     row = _row_from_song(song)
     with _LOCK, _connect() as conn:
-        conn.execute(_UPSERT, row)
+        existing = conn.execute(
+            "SELECT last_position_sec, last_speed FROM songs WHERE id = ?", (song.song_id,)
+        ).fetchone()
+        if existing is None:
+            position, speed = _read_playback(song.song_id)
+            row["last_position_sec"] = position
+            row["last_speed"] = speed
+            conn.execute(_INSERT_WITH_STATE, row)
+        else:
+            conn.execute(_UPSERT, row)
 
 
 def list_songs(q: str | None = None) -> list[dict[str, Any]]:
@@ -278,7 +352,9 @@ def update(song_id: str, /, **fields: Any) -> bool:
     Updatable fields are ``title``, ``artist``, ``last_position_sec`` and
     ``last_speed``. Title and artist are also written to the song's
     ``song.json`` (through ``song_model.save_song``) so that a rebuild keeps
-    them. A failed song.json write leaves both files unchanged.
+    them. Playback position and speed are written to ``playback.json`` so that
+    deleting ``library.db`` and rebuilding loses nothing. A failed song.json or
+    playback.json write leaves both files unchanged.
 
     Raises:
         ValueError: If ``song_id`` is invalid, a field is not updatable, or a
@@ -305,6 +381,12 @@ def update(song_id: str, /, **fields: Any) -> bool:
         }
         with _connect() as conn:
             cursor = conn.execute(_UPDATE, params)
+            if cursor.rowcount == 1 and ("last_position_sec" in checked or "last_speed" in checked):
+                row = conn.execute(
+                    "SELECT last_position_sec, last_speed FROM songs WHERE id = ?", (song_id,)
+                ).fetchone()
+                if row:
+                    _write_playback(song_id, row["last_position_sec"], row["last_speed"])
             return cursor.rowcount == 1
 
 
@@ -378,7 +460,9 @@ def rebuild_index() -> int:
     """Rebuild ``library.db`` from the ``song.json`` files of the song folders.
 
     Folders with a missing, corrupt or invalid ``song.json`` are skipped. The
-    playback position and speed of songs that were already indexed are kept.
+    playback position and speed are restored from the previous index for songs
+    that were already indexed; for songs not previously indexed, values are read
+    from ``playback.json`` (falling back to 0 s, 1x if missing or corrupt).
 
     Returns:
         The number of songs indexed.
@@ -394,7 +478,11 @@ def rebuild_index() -> int:
             }
             conn.execute("DELETE FROM songs")
             for row in rows:
-                position, speed = previous.get(row["id"], (0, 1))
+                song_id = row["id"]
+                if song_id in previous:
+                    position, speed = previous[song_id]
+                else:
+                    position, speed = _read_playback(song_id)
                 conn.execute(
                     _INSERT_WITH_STATE,
                     {**row, "last_position_sec": position, "last_speed": speed},

@@ -769,3 +769,26 @@ def test_diagnostics_survives_invalid_utf8(client: TestClient) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     (logs / "app.log").write_bytes(b"ok\n\xff\xfe bad\n")
     assert client.get("/api/diagnostics", headers=AUTH).json()["log_tail"][0] == "ok"
+
+
+# Security headers on uvicorn-generated error responses (before middleware runs)
+
+
+def test_malformed_request_line_returns_400_with_security_headers(
+    data_dir: Path, frontend: Path
+) -> None:
+    """Malformed request line gets 400 from uvicorn with headers."""
+    handle = server.start_server()
+    try:
+        # Missing HTTP version
+        payload = b"GET /api/health\r\nHost: 127.0.0.1\r\n\r\n"
+        answer = _raw_request(handle.port, payload)
+        assert answer.startswith(b"HTTP/1.")
+        assert b" 400 " in answer.split(b"\r\n", 1)[0]
+        lower = answer.lower()
+        assert b"cross-origin-opener-policy: same-origin" in lower
+        assert b"cross-origin-embedder-policy: require-corp" in lower
+        assert b"cross-origin-resource-policy: same-origin" in lower
+        assert b"x-content-type-options: nosniff" in lower
+    finally:
+        handle.stop()

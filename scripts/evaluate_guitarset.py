@@ -18,6 +18,7 @@ GuitarSet section of ``docs/evaluation.md`` (or, with ``--tune``, the "Tuning pr
 
 Without ``--tune`` all excerpts (or one half with ``--split``) are measured. With ``--tune``,
 candidates are searched on the train half only and the holdout half is reported once at the end.
+The train objective follows the candidate sections: a beat-only space is tuned on ``beat_f``.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +36,12 @@ BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 
 from tests.support.guitarset import (
+    BEAT_SECTION,
     SECTION_HEADING,
     SPLIT_SEED,
     SUBSET_SIZE,
     TUNING_HEADING,
+    TUNING_OBJECTIVE,
     aggregate,
     annotation_names,
     evaluate_all,
@@ -44,17 +49,37 @@ from tests.support.guitarset import (
     render_section,
     render_tuning_section,
     replace_doc_section,
-    require_wired_params,
     select_subset,
     split_excerpts,
     tune_on_train,
+    validate_params,
 )
 
 DOC_PATH = ROOT / "docs" / "evaluation.md"
 
-# Parameter sets searched by --tune. Only the empty set (the current defaults) exists yet:
-# the pipeline stages do not take parameters, so the search currently runs the defaults once.
-TUNING_CANDIDATES: tuple[dict[str, Any], ...] = ({},)
+# Parameter sets searched by --tune, wired through the "beat" section (BeatChoiceParams fields).
+# The empty set is the shipped default. Because every candidate only tunes the beat grid, --tune
+# selects on "beat_f" (see tuning_objective); the shipped defaults are the train winner below.
+TUNING_CANDIDATES: tuple[dict[str, Any], ...] = (
+    {},
+    {"beat": {"margin": 0.05}},
+    {"beat": {"margin": 0.20}},
+    {"beat": {"margin": 0.30}},
+    {"beat": {"onset_weight": 2.0, "chord_weight": 1.0}},
+    {"beat": {"onset_weight": 1.0, "chord_weight": 2.0}},
+    {"beat": {"onset_tolerance_sec": 0.10}},
+)
+
+
+def tuning_objective(candidates: Sequence[Mapping[str, Any]]) -> str:
+    """Return the train objective for a candidate space from the sections it tunes.
+
+    A space that only tunes the ``"beat"`` section is selected on ``"beat_f"`` (higher is
+    better), because ``"note_f1_clean"`` is measured after cleanup and cannot react to beat
+    knobs. Any other space keeps the note-level objective.
+    """
+    sections = {section for params in candidates for section in params}
+    return "beat_f" if sections <= {BEAT_SECTION} else TUNING_OBJECTIVE
 
 
 def main() -> int:
@@ -145,19 +170,25 @@ def _tune(args: argparse.Namespace, halves: dict[str, list[str]]) -> dict[str, A
     """Search ``TUNING_CANDIDATES`` on the train half, then report the holdout once."""
     train = load_excerpts(args.annotation_dir, names=halves["train"][: args.limit])
     holdout = load_excerpts(args.annotation_dir, names=halves["holdout"][: args.limit])
+    objective = tuning_objective(TUNING_CANDIDATES)
     sys.stderr.write(
-        f"Tuning on {len(train)} train excerpts, then reporting {len(holdout)} holdout excerpts...\n"
+        f"Tuning on {len(train)} train excerpts (objective {objective}), "
+        f"then reporting {len(holdout)} holdout excerpts...\n"
     )
     report = tune_on_train(
         TUNING_CANDIDATES,
-        evaluate_train=lambda params: (
-            require_wired_params(params) or evaluate_all(train, args.audio_dir)
-        ),
-        evaluate_holdout=lambda params: (
-            require_wired_params(params) or evaluate_all(holdout, args.audio_dir)
-        ),
+        evaluate_train=lambda params: evaluate_all(train, args.audio_dir, params=params),
+        evaluate_holdout=lambda params: evaluate_all(holdout, args.audio_dir, params=params),
+        objective=objective,
     )
-    return {"split_seed": args.split_seed, "candidates": len(TUNING_CANDIDATES), **report}
+    resolved = asdict(validate_params(report["params"])[BEAT_SECTION])
+    return {
+        "split_seed": args.split_seed,
+        "candidates": len(TUNING_CANDIDATES),
+        "objective": objective,
+        **report,
+        "resolved": {BEAT_SECTION: resolved},
+    }
 
 
 if __name__ == "__main__":

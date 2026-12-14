@@ -25,6 +25,7 @@ from tabstudio.audio_io import (
     file_song_id,
     write_flac,
 )
+from tabstudio.cleanup import NoteGroup
 from tabstudio.models import ModelMissingError
 from tabstudio.pipeline import (
     CACHED_STAGES,
@@ -591,6 +592,18 @@ def test_log_setup_failure_is_reported_as_internal_error(
     assert messages == [
         {"type": "error", "code": "internal", "message": "disk full", "log": str(expected_log)}
     ]
+
+
+def test_chord_change_times_follow_pitch_class_changes() -> None:
+    def group(t: float, midi: int) -> NoteGroup:
+        return NoteGroup(
+            t=t, notes=(transcription.RawNote(t, t + 0.5, midi, 0.9),), chord_name=None
+        )
+
+    # E5 -> E5 (repeat), E6 (same pitch class), F5 (change), A5 (change).
+    groups = [group(0.0, 52), group(1.0, 52), group(2.0, 64), group(3.0, 65), group(4.0, 45)]
+
+    assert pipeline._chord_change_times(groups) == (3.0, 4.0)
 
 
 def _write_real_mix(path: Path) -> None:

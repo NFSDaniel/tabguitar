@@ -6,7 +6,8 @@
 
 - **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Pasul 22 (a) și **(b) GuitarSet**: măsurate (2026-12-14). Rămân doar lucruri care cer utilizatorul (22c, 32, 39, 42, verificări vizuale).
 - **Sesiune pe MacBook (2026-12-14):** repo clonat, mediu pregătit (`uv` 0.13.15, Python 3.11.18, modelele AI, `node_modules`). Verificarea de pornire trece: backend 884 passed + 1 skipped (cu slow), frontend 368 passed, lint/typecheck/ruff curate. Build-ul Windows (exe/installer) nu se poate face pe Mac; `eval_data/` s-a descărcat din nou aici (ignorat de git).
-- **Ultimul commit:** `e1d2def` (evaluare GuitarSet). Nimic împins pe GitHub.
+- **Faza F (43–54), în curs:** Pasul 43 (banc train/holdout + `--tune`) comis `6a483b7`; Pasul 44 (alegerea grilei de bătăi) **parțial**: tempo 0,82% și comp beat F 0,9814 trec, solo beat F 0,7398 ratează ținta de 0,75 cu 0,0102 (raportat onest, pragul nu s-a coborât). Următorii: 45, 46 (F), apoi 47–54.
+- **Ultimul commit:** `fdabe2f` (plan F–I), `6a483b7` (Pasul 43). Nimic împins pe GitHub.
 - **Notă:** testul pe maneaua din `D:\Downloads\...` nu a putut fi rulat din sandbox (accesul în afara workspace-ului necesită rulare nesandboxată, refuzată de utilizator).
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
@@ -34,7 +35,7 @@
 
 ### Probleme cunoscute / datorii
 - Melodiile fără chitară clară (ex. manele, pop): stem-ul `guitar` e aproape gol, Basic Pitch scoate sute de note de încredere mică → TAB-ul e zgomot. Acum doar se avertizează (`analysis/guitar_presence.json`, prag provizoriu 0,12, de calibrat la Pasul 22c); melodiile importate înainte nu au fișierul (fără avertisment până la reimport/rebuild).
-- **GuitarSet (30 fragmente, chitară acustică reală, fără Demucs):** note F1 brut 0,54 → după `cleanup` 0,62 (cleanup ajută în medie +0,085, dar strică pe 3 fragmente, ex. Rock2 comp 0,569→0,497); Basic Pitch supra-detectează (236 note estimate vs 174 reale); coardă/tastă 0,30 pe tot fluxul, 0,44 cu note perfecte (euristica alege altă poziție validă decât cea adnotată, mai ales la solo jazz/BN); beat F 0,98 pe comp vs 0,59 pe solo, tempo dublu/înjumătățit pe 5 din 15 solo (3,8–50% eroare) — confirmă problema tempo-ului de la manea. Detalii: `docs/evaluation.md`.
+- **GuitarSet (30 fragmente, chitară acustică reală, fără Demucs):** note F1 brut 0,54 → după `cleanup` 0,62 (cleanup ajută în medie +0,085, dar strică pe 3 fragmente, ex. Rock2 comp 0,569→0,497); Basic Pitch supra-detectează (236 note estimate vs 174 reale); coardă/tastă 0,30 pe tot fluxul, 0,44 cu note perfecte (euristica alege altă poziție validă decât cea adnotată, mai ales la solo jazz/BN); beat F 0,98 pe comp vs 0,74 pe solo după Pasul 44 (era 0,59 cu trackerul brut); eroarea de tempo a scăzut la 0,82% (era 7,79%). Rămân două regresii solo (Funk1 0,639→0,387, Funk3 1,0→0,537): grila lor reală are 226–228 bpm, peste `CANDIDATE_MAX_BPM=190`; și `01_Rock2_solo`, unde grila din onset-uri câștigă scorul dar ia beat F 0 (onesturile Basic Pitch stau ~0,11 s după bătăile adnotate). Detalii: `docs/evaluation.md`.
 - Basic Pitch emite fantome de octavă (curățate în `cleanup`); stem-ul `guitar` din fixture-ul sintetic e aproape mut în Demucs → separarea se validează doar cu audio real (Pasul 22c).
 - Marker `slow` neînregistrat (avertisment pytest); `fetch_models.py` poate lăsa `*.tmp`; `torch_cpu.dll` dublat în dist (Pasul 37); PyInstaller nefixat (Pasul 37).
 - Server: Host acceptă și `localhost:<port>`; Range pe `/media` suportat; căi respinse = 404; răspunsurile 400 ale uvicorn nu au header-ele (de documentat la Pasul 40). `DELETE` și un import simultan pot concura; nepoții unui worker ieșit nu pot fi uciși (fără Job Object).
@@ -259,3 +260,17 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Interpretare: beat tracking-ul e bun la acompaniament și cade la solo fără percuție (de atacat în `beats.py`); euristica de fretboard alege poziții valide, dar nu pe cele adnotate (candidat: model învățat — TabCNN/FretNet antrenate pe GuitarSet, sau Tuttut MIT); cleanup-ul nu e uniform bun (strică 3/30).
 - Commit: e1d2def.
 
+
+### Pasul 43: banc determinist train/holdout + `--tune` (2026-12-14) PASS, iterații: 1
+- `backend/tests/support/guitarset.py`: `split_excerpts` (50/50 determinist pe stil × tip × jucător), `tune_on_train`, `evaluate_all(..., split=)`; `scripts/evaluate_guitarset.py`: `--tune`, `--split`, `--split-seed`.
+- Protocolul e scris în `docs/evaluation.md` → „Tuning protocol": reglajul se face doar pe train, holdout-ul se raportează o singură dată.
+- Poarta: valorile train/holdout recompun baseline-ul de 30 de fragmente (note F1 după cleanup 0,6096 train / 0,6360 holdout, medie 0,6228); pytest complet, ruff curate.
+- Commit: `6a483b7`.
+
+### Pasul 44: alegerea grilei de bătăi după scor muzical (2026-12-14) PARȚIAL — comp și tempo PASS, solo la 0,0102 de țintă, iterații: 3
+- `beats.py`: `BeatChoiceParams`, `BeatChoice` (cu `source`), `scaled_tempo` (×0,5/×1/×2), `score_beats` (F-measure bătăi↔onesturi + acoperirea schimbărilor de acord pe downbeat − penalizare de regularitate), `onset_tempo_beats` (autocorelare pe onesturi, 40–240 bpm, gardă de octavă, fază + downbeat din acorduri), `align_downbeats` (fază 4/4 din acorduri), `choose_beats` (alegere cu `margin`; fallback constant doar sub 2 bătăi valide). `pipeline.py`: `_build_song_stage` folosește `choose_beats` + helper `_chord_change_times`. `plausible_beats` rămâne doar diagnostic („before” în docs).
+- Reglaj pe train, obiectiv `beat_f`, 7 candidați → `margin=0.20` (default-ul livrat). Harness: `evaluate_all(..., params=)` validează secțiune→knob (`ValueError`), metricile de bătăi trec prin `choose_beats`, diagnostic `beat_choice` per fragment în JSON (nu e metrică).
+- Rezultate (30 fragmente, calea produsului; în paranteză trackerul brut): comp beat F **0,9814** (0,9696), solo **0,7398** (0,7603), eroare tempo **0,82%** (5,38%); holdout beat F 0,7999 (solo 0,6267), tempo 0,84%. Fixture sintetice neschimbate.
+- Porți: comp ≥0,97 ✅, tempo ≤5% ✅, solo ≥0,75 ❌ (0,7398). Nu s-a coborât pragul; cifra reală e raportată în `docs/evaluation.md`.
+- Cauza deficitului, măsurată: `01_Rock2_solo` alege grila din onesturi și ia 0,0 (onesturile Basic Pitch stau ~0,11 s după bătăile adnotate); fără el media solo ar fi 0,7565. Regresiile Funk1/Funk3 vin din plafonul `CANDIDATE_MAX_BPM=190` (grila reală 226–228 bpm).
+- Poarta: pytest 923 passed + 1 skipped, ruff check + format curate.

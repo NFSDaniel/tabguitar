@@ -18,7 +18,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,8 +36,8 @@ from tabstudio.audio_io import (
     write_flac,
 )
 from tabstudio.bass_track import compute_bass_track
-from tabstudio.beats import BeatSource, build_beat_grid, load_beats_raw, plausible_beats
-from tabstudio.cleanup import clean_notes
+from tabstudio.beats import BeatSource, build_beat_grid, choose_beats, load_beats_raw
+from tabstudio.cleanup import NoteGroup, clean_notes
 from tabstudio.click import render_click
 from tabstudio.fretboard import assign_positions
 from tabstudio.guitar_presence import (
@@ -500,6 +500,20 @@ def _beats_stage(ctx: StageContext) -> None:
     beats.detect_beats(ctx.song_dir, source=ctx.opts.beat_source)
 
 
+def _chord_change_times(groups: Sequence[NoteGroup]) -> tuple[float, ...]:
+    """Return the group onsets where the set of sounding pitch classes changes."""
+    changes: list[float] = []
+    previous: frozenset[int] | None = None
+    for group in groups:
+        current = frozenset(note.midi % 12 for note in group.notes)
+        if not current:
+            continue
+        if previous is not None and current != previous:
+            changes.append(float(group.t))
+        previous = current
+    return tuple(changes)
+
+
 def _build_song_stage(ctx: StageContext) -> None:
     """Build ``song.json``, ``song.alphatex``, the click track and the guitar-presence check."""
     song_dir = ctx.song_dir
@@ -509,10 +523,21 @@ def _build_song_stage(ctx: StageContext) -> None:
     groups = clean_notes(load_notes_raw(song_dir), tuning, bass=compute_bass_track(song_dir))
     raw_beats = load_beats_raw(song_dir)
     onsets = [group.t for group in groups]
-    beats_used = plausible_beats(raw_beats, duration, onsets)
-    if beats_used is not raw_beats:
-        _LOGGER.info("Beat grid implausible, using a constant-tempo grid from the note onsets")
-    grid = build_beat_grid(beats_used, duration)
+    chord_changes = _chord_change_times(groups)
+    choice = choose_beats(raw_beats, duration, onsets, chord_changes)
+    if choice.source == "constant":
+        _LOGGER.info("Beat grid from the constant-tempo fallback after scoring the candidates")
+    elif choice.source == "onset":
+        _LOGGER.info(
+            "Beat grid from the onset autocorrelation, factor %s, after scoring the candidates",
+            choice.factor,
+        )
+    elif choice.source == "scaled":
+        _LOGGER.info(
+            "Beat grid rescaled by %s after scoring against the note onsets and chord changes",
+            choice.factor,
+        )
+    grid = build_beat_grid(choice.raw, duration)
     measures = assign_positions(quantize(groups, grid), tuning)
     beat_map = BeatMap(tempo_bpm_median=grid.tempo_bpm_median, beats=grid.beats)
     title = ctx.opts.title if ctx.opts.title is not None else ctx.input_path.stem

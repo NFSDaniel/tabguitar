@@ -19,14 +19,22 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
 import mir_eval.beat
 import numpy as np
 from tabstudio.audio_io import decode_to_canonical
-from tabstudio.beats import RawBeats, build_beat_grid, detect_beats
+from tabstudio.beats import (
+    BeatChoice,
+    BeatChoiceParams,
+    RawBeats,
+    build_beat_grid,
+    choose_beats,
+    detect_beats,
+    plausible_beats,
+)
 from tabstudio.cleanup import NoteGroup, clean_notes
 from tabstudio.fretboard import assign_positions
 from tabstudio.quantize import quantize
@@ -40,14 +48,17 @@ ROUND_DIGITS = 4
 _GUITARSET_STRINGS = 6
 SECTION_HEADING = "## GuitarSet subset"
 TUNING_HEADING = "## Tuning protocol"
+BEAT_SECTION = "beat"
 SUBSET_SIZE = 30
 SPLIT_SEED = 20261214
 TUNING_OBJECTIVE = "note_f1_clean"
 METRICS = (
     ("note_f1_raw", "Note F1 of raw Basic Pitch output"),
     ("note_f1_clean", "Note F1 after cleanup"),
-    ("beat_f", "Beat F-measure (+-70 ms)"),
-    ("tempo_error_pct", "Tempo error (%)"),
+    ("beat_f", "Beat F-measure (+-70 ms), chosen grid (product path)"),
+    ("beat_f_tracker", "Beat F-measure (+-70 ms), tracker grid before the choice"),
+    ("tempo_error_pct", "Tempo error (%), chosen grid (product path)"),
+    ("tempo_error_pct_tracker", "Tempo error (%), tracker grid before the choice"),
     ("position_acc", "String/fret accuracy, full pipeline"),
     ("position_acc_perfect_notes", "String/fret accuracy, fretboard given perfect notes"),
 )
@@ -194,22 +205,35 @@ def _seeded_rank(name: str, seed: int) -> str:
     return hashlib.sha256(f"{seed}:{name}".encode()).hexdigest()
 
 
-def require_wired_params(params: Mapping[str, Any]) -> None:
-    """Refuse candidate parameters until the pipeline can actually apply them.
+def validate_params(params: Mapping[str, Any]) -> dict[str, BeatChoiceParams]:
+    """Resolve a section -> knobs mapping into typed parameters, rejecting unknown names.
 
-    The pipeline stages take no parameters yet, so evaluating a non-empty candidate would
-    silently run the defaults and could report a fake winner. Call this before evaluating.
+    Only the ``"beat"`` section is wired: its keys are the fields of ``BeatChoiceParams``.
+    An empty mapping means every section keeps its defaults, and a section may be omitted.
+    A ``tempo_candidates`` list is converted to a tuple so that runs stay hashable and stable.
+
+    Raises:
+        ValueError: If a section or a knob name is unknown.
     """
-    if params:
-        raise ValueError(
-            f"candidate parameters are not wired into the pipeline yet: {dict(params)!r}"
+    unknown_sections = sorted(set(params) - {BEAT_SECTION})
+    if unknown_sections:
+        raise ValueError(f"unknown parameter section(s): {unknown_sections!r}")
+    beat_kwargs = dict(params.get(BEAT_SECTION, {}))
+    known = {field.name for field in fields(BeatChoiceParams)}
+    unknown_knobs = sorted(set(beat_kwargs) - known)
+    if unknown_knobs:
+        raise ValueError(f"unknown beat parameter(s): {unknown_knobs!r}")
+    if "tempo_candidates" in beat_kwargs:
+        beat_kwargs["tempo_candidates"] = tuple(
+            float(value) for value in beat_kwargs["tempo_candidates"]
         )
+    return {BEAT_SECTION: BeatChoiceParams(**beat_kwargs)}
 
 
 def tune_on_train(
     candidates: Sequence[Mapping[str, Any]],
-    evaluate_train: Callable[[Mapping[str, Any]], dict[str, dict[str, float]]],
-    evaluate_holdout: Callable[[Mapping[str, Any]], dict[str, dict[str, float]]],
+    evaluate_train: Callable[[Mapping[str, Any]], dict[str, dict[str, Any]]],
+    evaluate_holdout: Callable[[Mapping[str, Any]], dict[str, dict[str, Any]]],
     objective: str = TUNING_OBJECTIVE,
 ) -> dict[str, Any]:
     """Pick the candidate with the best train mean, then report the holdout once with it.
@@ -222,7 +246,7 @@ def tune_on_train(
     if not candidates:
         raise ValueError("tune_on_train needs at least one candidate")
     best_params: Mapping[str, Any] = candidates[0]
-    best_results: dict[str, dict[str, float]] = {}
+    best_results: dict[str, dict[str, Any]] = {}
     best_score = float("-inf")
     for params in candidates:
         results = evaluate_train(params)
@@ -237,7 +261,7 @@ def tune_on_train(
     }
 
 
-def _half_report(results: dict[str, dict[str, float]]) -> dict[str, Any]:
+def _half_report(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Pair per-excerpt metrics with their mean."""
     return {"mean": aggregate(results), "excerpts": results}
 
@@ -280,15 +304,41 @@ def tempo_error_pct(truth_bpm: float, detected_beats: tuple[float, ...]) -> floa
     return abs(detected_bpm - truth_bpm) / truth_bpm * 100.0
 
 
+def _choice_label(choice: BeatChoice) -> str:
+    """Return the short per-excerpt diagnostic label of a beat choice."""
+    if choice.source == "tracker":
+        return "tracker"
+    if choice.source == "constant":
+        return "constant"
+    if choice.source == "scaled":
+        return f"x{choice.factor:g}"
+    return "onset" if choice.factor == 1.0 else f"onset x{choice.factor:g}"
+
+
 def evaluate_excerpt(
-    excerpt: GuitarSetExcerpt, audio_path: Path, work_dir: Path
-) -> dict[str, float]:
+    excerpt: GuitarSetExcerpt,
+    audio_path: Path,
+    work_dir: Path,
+    params: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Run the downstream pipeline on one excerpt and return its metrics.
 
+    ``params`` maps a section name to knob values, validated by ``validate_params``; only the
+    ``"beat"`` section is wired, to the fields of ``BeatChoiceParams``. The beat grid comes from
+    ``choose_beats`` scored against the cleaned note onsets and the chord changes of the cleaned
+    groups, so ``beat_f`` and ``tempo_error_pct`` measure the product path.
+
     Keys: ``note_f1_raw`` (Basic Pitch output), ``note_f1_clean`` (after cleanup),
-    ``beat_f`` (70 ms window), ``tempo_error_pct``, ``position_acc`` (full pipeline),
-    ``position_acc_perfect_notes`` (fretboard fed the annotations) and note counts.
+    ``beat_f`` and ``tempo_error_pct`` (chosen grid, product path), ``beat_f_tracker`` and
+    ``tempo_error_pct_tracker`` (the old ``plausible_beats`` grid before the choice, as a
+    diagnostic), ``position_acc`` (full pipeline), ``position_acc_perfect_notes`` (fretboard fed
+    the annotations) and note counts. ``beat_choice`` is a string diagnostic, not a metric: it
+    names the winning candidate (``"tracker"``, ``"x0.5"``, ``"x2"`` or ``"constant"``).
     """
+    beat_params = validate_params({} if params is None else params)[BEAT_SECTION]
+    # The chord-change rule lives in the pipeline, so evaluation measures the product path.
+    from tabstudio.pipeline import _chord_change_times
+
     song = work_dir / excerpt.name
     decode_to_canonical(Path(audio_path), song / "audio" / "mix.flac")
     (song / "stems").mkdir(parents=True, exist_ok=True)
@@ -298,7 +348,16 @@ def evaluate_excerpt(
     groups = clean_notes(raw, STANDARD)
     cleaned = [note for group in groups for note in group.notes]
     raw_beats = detect_beats(song)
-    grid = build_beat_grid(raw_beats, duration=excerpt.duration_sec)
+    onsets = [group.t for group in groups]
+    tracker_beats = plausible_beats(raw_beats, excerpt.duration_sec, onsets)
+    choice = choose_beats(
+        raw_beats,
+        excerpt.duration_sec,
+        onsets,
+        _chord_change_times(groups),
+        beat_params,
+    )
+    grid = build_beat_grid(choice.raw, duration=excerpt.duration_sec)
     predicted = assign_positions(quantize(groups, grid), STANDARD)
 
     perfect_grid = build_beat_grid(
@@ -309,44 +368,58 @@ def evaluate_excerpt(
     truth_notes = _truth_note_dicts(excerpt.notes)
     truth_positions = [(note.string, note.fret) for note in excerpt.notes]
     truth_beats = np.asarray(excerpt.beats, dtype=np.float64)
-    detected = np.asarray(raw_beats.beats, dtype=np.float64)
+    detected = np.asarray(choice.raw.beats, dtype=np.float64)
+    tracker_detected = np.asarray(tracker_beats.beats, dtype=np.float64)
 
-    metrics = {
+    metrics: dict[str, Any] = {
         "note_f1_raw": note_f1(truth_notes, raw),
         "note_f1_clean": note_f1(truth_notes, cleaned),
         "beat_f": float(mir_eval.beat.f_measure(truth_beats, detected)),
-        "tempo_error_pct": tempo_error_pct(excerpt.tempo_bpm, raw_beats.beats),
+        "beat_f_tracker": float(mir_eval.beat.f_measure(truth_beats, tracker_detected)),
+        "tempo_error_pct": tempo_error_pct(excerpt.tempo_bpm, choice.raw.beats),
+        "tempo_error_pct_tracker": tempo_error_pct(excerpt.tempo_bpm, tracker_beats.beats),
         "position_acc": position_accuracy(truth_notes, truth_positions, predicted),
         "position_acc_perfect_notes": position_accuracy(truth_notes, truth_positions, perfect),
         "truth_notes": float(len(excerpt.notes)),
         "estimated_notes": float(len(cleaned)),
+        "beat_choice": _choice_label(choice),
     }
-    return {key: round(value, ROUND_DIGITS) for key, value in metrics.items()}
+    return {
+        key: round(value, ROUND_DIGITS) if isinstance(value, float) else value
+        for key, value in metrics.items()
+    }
 
 
 def evaluate_all(
-    excerpts: list[GuitarSetExcerpt], audio_dir: Path, work_dir: Path | None = None
-) -> dict[str, dict[str, float]]:
+    excerpts: list[GuitarSetExcerpt],
+    audio_dir: Path,
+    work_dir: Path | None = None,
+    params: Mapping[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
     """Evaluate excerpts and return per-excerpt metrics keyed by excerpt name.
 
     Audio files in ``audio_dir`` are named ``<excerpt>_mic.wav`` (mono microphone mixes
-    shipped in ``audio_mono-mic.zip``).
+    shipped in ``audio_mono-mic.zip``). ``params`` is forwarded to every ``evaluate_excerpt``.
     """
-    results: dict[str, dict[str, float]] = {}
+    results: dict[str, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="tabstudio_guitarset_") as tmp:
         root = Path(tmp) if work_dir is None else work_dir
         for excerpt in excerpts:
             results[excerpt.name] = evaluate_excerpt(
-                excerpt, audio_dir / f"{excerpt.name}_mic.wav", root
+                excerpt, audio_dir / f"{excerpt.name}_mic.wav", root, params
             )
     return results
 
 
-def aggregate(results: dict[str, dict[str, float]]) -> dict[str, float]:
-    """Return the mean of every metric across the evaluated excerpts."""
+def aggregate(results: dict[str, dict[str, Any]]) -> dict[str, float]:
+    """Return the mean of every numeric metric across the evaluated excerpts.
+
+    String diagnostics such as ``beat_choice`` are skipped, so they never leak into a mean.
+    """
     if not results:
         return {}
-    keys = sorted(next(iter(results.values())))
+    first = next(iter(results.values()))
+    keys = sorted(key for key, value in first.items() if isinstance(value, (int, float)))
     return {
         key: round(float(np.mean([metrics[key] for metrics in results.values()])), ROUND_DIGITS)
         for key in keys
@@ -369,7 +442,7 @@ def load_excerpts(
     return [parse_annotation(Path(annotation_dir) / f"{name}.jams") for name in chosen]
 
 
-def render_section(results: dict[str, dict[str, float]]) -> str:
+def render_section(results: dict[str, dict[str, Any]]) -> str:
     """Render the GuitarSet section of ``docs/evaluation.md`` from per-excerpt metrics."""
     rows: list[str] = []
     for name, metrics in results.items():
@@ -414,10 +487,20 @@ Notes:
 - "Fretboard given perfect notes" feeds the annotated notes and annotated beat grid straight
   into `assign_positions`, isolating the fingering algorithm from transcription errors.
 - Full-pipeline string/fret accuracy also counts missed or wrong pitches as errors.
-- Tempo error is measured against the annotated tempo (median detected beat interval).
+- "chosen grid" columns measure the product path: the tracked grid, its half or double tempo or
+  a constant-tempo fallback, chosen by `choose_beats` against the cleaned note onsets and the
+  chord changes. Candidates whose median beat interval implies a tempo above 190 bpm are
+  skipped, so a dense onset pattern cannot pass for a doubled beat.
+- The constant-tempo fallback starts its grid at 0 s (the start of the audio) and fits the tempo
+  at the beat level, falling back to the eighth-note grid only when no beat-level fit is strong;
+  this keeps a steady pulse from being halved.
+- "tracker grid before the choice" columns keep the older `plausible_beats` grid (the tracker, or
+  a constant-tempo grid when it looks implausible) so the effect of the choice can be read off
+  the same row. Tempo error is measured against the annotated tempo (median beat interval).
 - "comp" excerpts are steady chord accompaniment and "solo" excerpts are improvised melody.
   The beat tracker is reliable on comp (steady strumming) and commonly locks onto half or double
-  tempo on solo (no percussion); see the per-kind means.
+  tempo on solo (no percussion); the scoring above tries to correct that only when the note
+  onsets clearly favour another grid. See the per-kind means.
 - The dataset is not in git: download `annotation.zip` and `audio_mono-mic.zip` from Zenodo
   record 3371780 into `eval_data/guitarset/` (`annotation/` and `audio_mono-mic/` folders).
 
@@ -433,7 +516,8 @@ def render_tuning_section(report: dict[str, Any]) -> str:
         rows.append(f"| {half} | {len(report[half]['excerpts'])} | {values} |")
     headers = " | ".join(description for _, description in METRICS)
     widths = " | ".join("---" for _ in METRICS)
-    params = json.dumps(report["params"], sort_keys=True)
+    params = json.dumps(report.get("resolved", report["params"]), sort_keys=True)
+    objective = report.get("objective", TUNING_OBJECTIVE)
     return f"""{TUNING_HEADING}
 
 The 30 excerpts of the GuitarSet subset are split 50/50 into `train` (15) and `holdout` (15)
@@ -444,12 +528,18 @@ depends only on the excerpt ids and the seed.
 Protocol:
 
 - `--tune` evaluates every candidate of `TUNING_CANDIDATES` on `train` only and keeps the one
-  with the highest train mean of `{TUNING_OBJECTIVE}`. Only train metrics are used to choose.
+  with the highest train mean of `{objective}`. Only train metrics are used to choose.
+- The objective follows the candidate sections: a space that only tunes the `beat` section is
+  selected on `beat_f` (higher is better), because `note_f1_clean` is measured after cleanup and
+  cannot be changed by beat knobs. Any other space uses `{TUNING_OBJECTIVE}`.
 - The holdout is evaluated exactly once, after the search, with the chosen candidate. It is
   never evaluated inside the search loop and no parameter is chosen from it.
 - Re-running `--tune` after reading holdout numbers and changing the candidates counts as tuning
   on the holdout; the holdout is then spent and a fresh split seed is needed.
 - The candidate space has {report["candidates"]} candidate(s); the chosen parameters are `{params}`.
+- The wired knobs are the `beat` section (`BeatChoiceParams` fields); the `{{}}` candidate means
+  the shipped defaults. The shipped `BeatChoiceParams` defaults are set to the parameters that
+  `--tune` selects on train, and the resolved values are printed above.
 - `--split train|holdout` measures one half on its own for diagnosis; `--split-seed` overrides
   the seed (changing it creates a new split, so it counts as a new holdout).
 

@@ -7,21 +7,28 @@ import random
 from pathlib import Path
 
 import pytest
+from tabstudio.beats import BeatChoiceParams, RawBeats
+from tabstudio.cleanup import NoteGroup
+from tabstudio.transcription import RawNote
+from tests.support import guitarset
 from tests.support.guitarset import (
+    BEAT_SECTION,
     TUNING_HEADING,
     GuitarSetExcerpt,
     GuitarSetNote,
+    aggregate,
+    evaluate_all,
     excerpt_parts,
     parse_annotation,
     render_section,
     render_tuning_section,
     replace_doc_section,
-    require_wired_params,
     select_subset,
     split_excerpts,
     tempo_error_pct,
     truth_groups,
     tune_on_train,
+    validate_params,
 )
 
 _STYLES = [
@@ -201,12 +208,23 @@ def _excerpt(name: str = "00_Rock1-90-C_comp") -> GuitarSetExcerpt:
     )
 
 
+def test_aggregate_skips_string_diagnostics() -> None:
+    results = {
+        "00_Rock1-90-C_comp": {"beat_f": 0.5, "beat_choice": "tracker"},
+        "01_Rock1-90-C_solo": {"beat_f": 1.0, "beat_choice": "constant"},
+    }
+
+    assert aggregate(results) == {"beat_f": 0.75}
+
+
 def test_render_section_lists_excerpts_and_mean() -> None:
     metrics = {
         "note_f1_raw": 0.5,
         "note_f1_clean": 0.6,
         "beat_f": 0.9,
+        "beat_f_tracker": 0.8,
         "tempo_error_pct": 1.5,
+        "tempo_error_pct_tracker": 3.0,
         "position_acc": 0.4,
         "position_acc_perfect_notes": 0.8,
     }
@@ -315,22 +333,98 @@ def test_tune_on_train_rejects_empty_candidates() -> None:
         tune_on_train([], lambda _: {}, lambda _: {})
 
 
-def test_require_wired_params_accepts_defaults() -> None:
-    require_wired_params({})
+def test_validate_params_accepts_the_defaults() -> None:
+    assert validate_params({}) == {BEAT_SECTION: BeatChoiceParams()}
 
 
-def test_require_wired_params_refuses_unwired_params() -> None:
-    with pytest.raises(ValueError, match="not wired into the pipeline yet"):
-        require_wired_params({"gain": 2.0})
+def test_validate_params_resolves_beat_knobs() -> None:
+    resolved = validate_params({"beat": {"margin": 0.05, "tempo_candidates": [0.5, 2.0]}})
+
+    assert resolved == {BEAT_SECTION: BeatChoiceParams(margin=0.05, tempo_candidates=(0.5, 2.0))}
 
 
-def test_tune_on_train_refuses_unwired_candidate_before_reporting() -> None:
+def test_validate_params_refuses_an_unknown_section() -> None:
+    with pytest.raises(ValueError, match="unknown parameter section"):
+        validate_params({"cleanup": {"min_amplitude": 0.2}})
+
+
+def test_validate_params_refuses_an_unknown_knob() -> None:
+    with pytest.raises(ValueError, match="unknown beat parameter"):
+        validate_params({"beat": {"gain": 2.0}})
+
+
+def test_tune_on_train_refuses_an_unknown_candidate_before_reporting() -> None:
     def evaluate(params: dict[str, float]) -> dict[str, dict[str, float]]:
-        require_wired_params(params)
+        validate_params(params)
         return {"00_Rock1-90-C_comp": {"note_f1_clean": 0.5}}
 
-    with pytest.raises(ValueError, match="not wired"):
+    with pytest.raises(ValueError, match="unknown parameter"):
         tune_on_train([{"gain": 2.0}], evaluate, evaluate)
+
+
+def test_evaluate_all_forwards_params_to_every_excerpt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[object] = []
+
+    def fake_excerpt(
+        excerpt: GuitarSetExcerpt,
+        audio_path: Path,
+        work_dir: Path,
+        params: object = None,
+    ) -> dict[str, float]:
+        seen.append(params)
+        return {"note_f1_clean": 0.5}
+
+    monkeypatch.setattr(guitarset, "evaluate_excerpt", fake_excerpt)
+    params = {"beat": {"margin": 0.05}}
+
+    results = evaluate_all([_excerpt()], tmp_path, tmp_path, params)
+
+    assert seen == [params]
+    assert results == {"00_Rock1-90-C_comp": {"note_f1_clean": 0.5}}
+
+
+def test_evaluate_excerpt_beat_params_change_the_measured_grid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_decode(src: Path, dst_flac: Path, max_duration_sec: float = 0.0) -> None:
+        dst_flac.parent.mkdir(parents=True, exist_ok=True)
+        dst_flac.write_bytes(b"fake audio")
+
+    groups = [
+        NoteGroup(t=0.5 * k, notes=(RawNote(0.5 * k, 0.5 * k + 0.2, 60, 0.9),), chord_name=None)
+        for k in range(16)
+    ]
+    tracker = RawBeats(beats=tuple(float(k) for k in range(9)), downbeats=(0.0, 4.0))
+    monkeypatch.setattr(guitarset, "decode_to_canonical", fake_decode)
+    monkeypatch.setattr(guitarset, "transcribe_raw", lambda song, guitar_source: [])
+    monkeypatch.setattr(guitarset, "clean_notes", lambda raw, tuning: groups)
+    monkeypatch.setattr(guitarset, "detect_beats", lambda song: tracker)
+    excerpt = GuitarSetExcerpt(
+        name="00_Rock1-90-C_comp",
+        notes=(GuitarSetNote(0.0, 0.4, 60, 5, 1),),
+        beats=tuple(0.5 * k for k in range(16)),
+        downbeats=(0.0, 2.0, 4.0, 6.0),
+        tempo_bpm=120.0,
+        duration_sec=8.0,
+        skipped_notes=0,
+    )
+
+    kept = guitarset.evaluate_excerpt(
+        excerpt, tmp_path / "mic.wav", tmp_path / "kept", {"beat": {"margin": 0.9}}
+    )
+    doubling = guitarset.evaluate_excerpt(
+        excerpt, tmp_path / "mic.wav", tmp_path / "doubling", {"beat": {"margin": 0.0}}
+    )
+
+    assert kept["tempo_error_pct"] == pytest.approx(50.0)
+    assert doubling["tempo_error_pct"] == pytest.approx(0.0)
+    assert doubling["beat_f"] > kept["beat_f"]
+    assert kept["tempo_error_pct_tracker"] == pytest.approx(50.0)
+    assert kept["beat_f_tracker"] == doubling["beat_f_tracker"]
+    assert kept["beat_choice"] == "tracker"
+    assert doubling["beat_choice"] == "x2"
 
 
 def test_render_tuning_section_lists_both_halves() -> None:
@@ -338,13 +432,16 @@ def test_render_tuning_section_lists_both_halves() -> None:
         "note_f1_raw": 0.5,
         "note_f1_clean": 0.6,
         "beat_f": 0.9,
+        "beat_f_tracker": 0.8,
         "tempo_error_pct": 1.5,
+        "tempo_error_pct_tracker": 3.0,
         "position_acc": 0.4,
         "position_acc_perfect_notes": 0.8,
     }
     report = {
         "split_seed": 20261214,
         "candidates": 2,
+        "objective": "beat_f",
         "params": {"gain": 2.0},
         "train": {"mean": metrics, "excerpts": {"00_Rock1-90-C_comp": metrics}},
         "holdout": {"mean": metrics, "excerpts": {"01_Rock1-90-C_solo": metrics}},
@@ -352,6 +449,7 @@ def test_render_tuning_section_lists_both_halves() -> None:
     section = render_tuning_section(report)
     assert section.startswith(TUNING_HEADING)
     assert "seed 20261214" in section
+    assert "highest train mean of `beat_f`" in section
     assert "| train | 1 |" in section
     assert "| holdout | 1 |" in section
     assert 'The candidate space has 2 candidate(s); the chosen parameters are `{"gain": 2.0}`.' in (

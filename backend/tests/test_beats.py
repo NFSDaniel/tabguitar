@@ -16,14 +16,20 @@ import numpy as np
 import pytest
 from tabstudio.audio_io import read_audio, write_flac
 from tabstudio.beats import (
+    BeatChoiceParams,
     BeatGrid,
     RawBeats,
+    align_downbeats,
     build_beat_grid,
+    choose_beats,
     constant_tempo_beats,
     detect_beats,
     is_grid_plausible,
     load_beats_raw,
+    onset_tempo_beats,
     plausible_beats,
+    scaled_tempo,
+    score_beats,
 )
 from tabstudio.models import ModelMissingError
 from tests.support.synth import render
@@ -561,19 +567,36 @@ def test_too_few_beats_are_not_plausible() -> None:
     assert not is_grid_plausible(RawBeats(beats=(1.0, 1.5), downbeats=()), 3.0)
 
 
-def test_constant_tempo_beats_follow_the_onsets() -> None:
+def test_constant_tempo_beats_fit_the_onsets_at_the_beat_level() -> None:
     period = 0.75
-    onsets = [2.0 + k * period for k in range(12)]
+    onsets = [k * period for k in range(16)]
 
     raw = constant_tempo_beats(onsets, 20.0)
 
     steps = np.diff(raw.beats)
     assert np.allclose(steps, steps[0])
-    assert 60.0 <= 60.0 / steps[0] <= 120.0
-    assert raw.beats[0] <= onsets[0] + 0.1
-    assert onsets[0] - raw.beats[0] < 0.5 * steps[0] + 1e-6
+    assert 60.0 <= 60.0 / steps[0] <= 140.0
+    assert raw.beats[0] == pytest.approx(0.0)
+    for onset in onsets:
+        assert min(abs(onset - beat) for beat in raw.beats) < 0.05
     assert raw.beats[-1] <= 20.0
     assert raw.downbeats == raw.beats[::4]
+
+
+def test_constant_tempo_beats_do_not_halve_a_steady_beat() -> None:
+    onsets = [0.5 * k for k in range(24)]
+
+    raw = constant_tempo_beats(onsets, 12.0)
+
+    assert 60.0 / (raw.beats[1] - raw.beats[0]) == pytest.approx(120.0, abs=0.5)
+
+
+def test_constant_tempo_beats_keep_the_beat_when_onsets_are_eighth_notes() -> None:
+    onsets = [0.23 * k for k in range(40)]
+
+    raw = constant_tempo_beats(onsets, 10.0)
+
+    assert 60.0 / (raw.beats[1] - raw.beats[0]) == pytest.approx(130.0, abs=1.0)
 
 
 def test_constant_tempo_beats_without_onsets_use_the_default_tempo() -> None:
@@ -603,3 +626,186 @@ def test_plausible_beats_returns_a_good_grid_unchanged() -> None:
     raw = RawBeats(beats=_regular(100, 0.5), downbeats=_regular(25, 2.0))
 
     assert plausible_beats(raw, 50.0, [1.0, 2.0]) is raw
+
+
+# Scoring, tempo choice and downbeat alignment
+
+
+def test_scaled_tempo_halves_doubles_and_keeps_a_half_beats() -> None:
+    raw = RawBeats(beats=_regular(9, 0.5), downbeats=(0.0, 2.0))
+
+    assert scaled_tempo(raw, 1.0) is raw
+    assert scaled_tempo(raw, 0.5).beats == pytest.approx(_regular(5, 1.0))
+    assert scaled_tempo(raw, 2.0).beats == pytest.approx(_regular(17, 0.25))
+    assert scaled_tempo(raw, 0.5).downbeats == pytest.approx((0.0, 4.0))
+    assert scaled_tempo(raw, 2.0).downbeats == pytest.approx((0.0, 1.0, 2.0, 3.0, 4.0))
+
+
+def test_scaled_tempo_rejects_an_unknown_factor() -> None:
+    with pytest.raises(ValueError, match="factor"):
+        scaled_tempo(RawBeats(beats=_regular(4, 0.5), downbeats=()), 3.0)
+
+
+def test_score_beats_scores_degenerate_input_low_without_raising() -> None:
+    params = BeatChoiceParams()
+
+    assert score_beats(RawBeats(beats=(), downbeats=()), [1.0], (), params) < 0.0
+    assert score_beats(RawBeats(beats=(0.0, 0.5), downbeats=()), [], (), params) < 0.0
+    assert score_beats(RawBeats(beats=(float("nan"),), downbeats=()), [0.0], (), params) < 0.0
+
+
+def test_half_tempo_grid_is_doubled_to_match_the_onsets() -> None:
+    onsets = _regular(32, 0.5, start=0.25)
+    half = RawBeats(beats=_regular(17, 1.0, start=0.25), downbeats=(0.25, 4.25))
+
+    choice = choose_beats(half, 17.0, onsets)
+
+    assert choice.factor == 2.0
+    assert not choice.used_constant
+    assert len(choice.raw.beats) == 2 * len(half.beats) - 1
+    assert set(onsets) <= set(choice.raw.beats)
+
+
+def test_full_tempo_grid_keeps_the_tracker_instead_of_the_constant_grid() -> None:
+    onsets = _regular(32, 0.5)
+    raw = RawBeats(beats=onsets, downbeats=onsets[::4])
+
+    choice = choose_beats(raw, 16.0, onsets)
+
+    assert choice.factor == 1.0
+    assert not choice.used_constant
+    assert choice.source == "tracker"
+    assert choice.raw is raw
+
+
+def test_candidate_above_the_tempo_range_is_skipped() -> None:
+    # Tracker at 0.26 s per beat (231 bpm), onsets every 0.13 s: the doubled grid would score
+    # higher but 0.13 s implies 461 bpm, outside CANDIDATE_MIN_BPM..CANDIDATE_MAX_BPM.
+    beats = tuple(0.26 * k for k in range(16))
+    raw = RawBeats(beats=beats, downbeats=beats[::4])
+    onsets = tuple(0.13 * k for k in range(31))
+
+    choice = choose_beats(raw, 4.0, onsets)
+
+    assert choice.factor == 1.0
+    assert not choice.used_constant
+    assert choice.raw.beats == raw.beats
+
+
+def test_doubled_candidate_within_the_tempo_range_is_accepted() -> None:
+    # 0.75 s per beat (80 bpm) doubled to 0.375 s (160 bpm) matches the onsets and stays inside
+    # CANDIDATE_MIN_BPM..CANDIDATE_MAX_BPM, so the doubled grid replaces the slow tracker.
+    beats = tuple(0.75 * k for k in range(11))
+    raw = RawBeats(beats=beats, downbeats=beats[::4])
+    onsets = tuple(0.375 * k for k in range(21))
+
+    choice = choose_beats(raw, 8.0, onsets, (), BeatChoiceParams(margin=0.2))
+
+    assert choice.factor == 2.0
+    assert not choice.used_constant
+
+
+def test_doubled_candidate_above_the_tempo_range_is_skipped() -> None:
+    # 0.4 s per beat (150 bpm) doubled to 0.2 s (300 bpm) is outside the candidate range: a
+    # 300 bpm beat level is implausible, so the tracker stays even though the dense onsets
+    # would give the doubled grid a higher score. This kept GuitarSet comp excerpts from being
+    # doubled, which halved their beats.
+    beats = tuple(0.4 * k for k in range(20))
+    raw = RawBeats(beats=beats, downbeats=beats[::4])
+    onsets = tuple(0.2 * k for k in range(40))
+
+    choice = choose_beats(raw, 8.0, onsets, (), BeatChoiceParams(margin=0.2))
+
+    assert choice.factor == 1.0
+    assert not choice.used_constant
+
+
+def test_onset_tempo_beats_needs_onsets_and_a_positive_duration() -> None:
+    assert onset_tempo_beats([0.5 * k for k in range(7)], 10.0) is None
+    assert onset_tempo_beats([0.5 * k for k in range(8)], 0.0) is None
+
+
+def test_onset_tempo_beats_finds_the_pulse_of_a_clean_onset_train() -> None:
+    onsets = [0.13 + 0.5 * k for k in range(40)]  # 120 bpm
+
+    grid = onset_tempo_beats(onsets, 21.0)
+
+    assert grid is not None
+    beats = np.asarray(grid.beats)
+    assert np.median(np.diff(beats)) == pytest.approx(0.5, abs=0.01)
+    distance = np.min(np.abs(np.asarray(onsets)[:, None] - beats[None, :]), axis=1)
+    assert np.all(distance <= 0.06)
+    assert grid.downbeats == grid.beats[::4]
+
+
+def test_choose_beats_uses_the_onset_source_when_the_tracker_is_off() -> None:
+    onsets = tuple(0.2 + 0.5 * k for k in range(40))
+    beats = tuple(0.2 + 0.37 * k for k in range(30))
+    raw = RawBeats(beats=beats, downbeats=beats[::4])
+
+    choice = choose_beats(raw, 21.0, onsets)
+
+    assert choice.source == "onset"
+    assert not choice.used_constant
+    assert np.median(np.diff(choice.raw.beats)) == pytest.approx(0.5, abs=0.01)
+
+
+def test_chord_changes_offset_by_one_beat_move_the_downbeat_flags() -> None:
+    beats = _regular(32, 0.5)
+    raw = RawBeats(beats=beats, downbeats=beats[::4])
+    chords = tuple(0.5 * (4 * k + 1) for k in range(8))
+
+    aligned = align_downbeats(raw, chords, BeatChoiceParams())
+
+    assert aligned.beats == raw.beats
+    assert aligned.downbeats == beats[1::4]
+
+
+def test_fewer_than_two_chord_changes_keep_the_tracker_downbeats() -> None:
+    raw = RawBeats(beats=_regular(32, 0.5), downbeats=_regular(8, 2.0))
+
+    assert align_downbeats(raw, (0.5,), BeatChoiceParams()) is raw
+    assert align_downbeats(raw, (), BeatChoiceParams()) is raw
+
+
+def test_choose_beats_is_deterministic_and_does_not_mutate_its_input() -> None:
+    onsets = _regular(16, 0.5, start=0.1)
+    raw = RawBeats(beats=_regular(24, 1.0, start=0.1), downbeats=(0.1, 4.1))
+    chords = (1.1, 5.1, 9.1)
+    knobs = BeatChoiceParams(margin=0.0)
+
+    first = choose_beats(raw, 24.0, onsets, chords, knobs)
+    second = choose_beats(raw, 24.0, onsets, chords, knobs)
+
+    assert first == second
+    assert raw == RawBeats(beats=_regular(24, 1.0, start=0.1), downbeats=(0.1, 4.1))
+
+
+def test_irregular_but_usable_tracker_grid_is_kept() -> None:
+    # The tracker fails is_grid_plausible (a third of the intervals are 0.2 s, not 0.5 s) but its
+    # beats are exactly the note onsets, so no candidate scores better and it must be kept.
+    steps = [0.5, 0.5, 0.2] * 10
+    times = tuple(float(t) for t in np.concatenate(([0.0], np.cumsum(steps))))
+    raw = RawBeats(beats=times, downbeats=times[::4])
+    duration = times[-1] + 1.0
+
+    assert not is_grid_plausible(raw, duration, times)
+    choice = choose_beats(raw, duration, times)
+
+    assert not choice.used_constant
+    assert choice.factor == 1.0
+    assert choice.raw.beats == raw.beats
+
+
+@pytest.mark.parametrize("beats", [(1.0,), (), (1.0, 1.0), (0.0, float("nan"))])
+def test_tracker_without_two_increasing_beats_falls_back_to_the_constant_grid(
+    beats: tuple[float, ...],
+) -> None:
+    onsets = [0.9, 1.95, 3.57, 5.69, 7.76, 9.97, 11.65, 13.29, 14.77, 17.1, 19.0, 20.9]
+
+    choice = choose_beats(RawBeats(beats=beats, downbeats=()), 48.0, onsets)
+
+    assert choice.used_constant
+    assert choice.source == "constant"
+    assert choice.factor == 1.0
+    assert choice.raw.beats == constant_tempo_beats(onsets, 48.0).beats

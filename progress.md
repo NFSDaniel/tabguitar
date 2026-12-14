@@ -4,8 +4,9 @@
 
 ## Stare curentă
 
-- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Rămân doar lucruri care cer utilizatorul (B, installer, 39, 42).
-- **Ultimul commit:** chitară solo: sursa `mix`, grilă de tempo constant fără tobe, curățarea notelor-fantomă. Nimic împins pe GitHub.
+- **Mod de lucru (din 2026-12-12):** execuție pe **faze** (vezi `plan.md`, „Execuția pe faze”). Fazele **A. Player** (28–31) și **C. Fluxuri** (33–36): PASS, comise. Faza **D (37–38)**: PASS local (build + installer construit; Sandbox la Pasul 39). Pașii 40–41 (documentație): scriși. Pasul 22 (a) și **(b) GuitarSet**: măsurate (2026-12-14). Rămân doar lucruri care cer utilizatorul (22c, 32, 39, 42, verificări vizuale).
+- **Sesiune pe MacBook (2026-12-14):** repo clonat, mediu pregătit (`uv` 0.13.15, Python 3.11.18, modelele AI, `node_modules`). Verificarea de pornire trece: backend 884 passed + 1 skipped (cu slow), frontend 368 passed, lint/typecheck/ruff curate. Build-ul Windows (exe/installer) nu se poate face pe Mac; `eval_data/` s-a descărcat din nou aici (ignorat de git).
+- **Ultimul commit:** `9a75538` (evaluare GuitarSet). Nimic împins pe GitHub.
 - **Notă:** testul pe maneaua din `D:\Downloads\...` nu a putut fi rulat din sandbox (accesul în afara workspace-ului necesită rulare nesandboxată, refuzată de utilizator).
 
 ### Auditul din 2026-12-12 (cerut de utilizator)
@@ -29,19 +30,21 @@
 ### Dependențe
 - Python: ADR-0001 + `starlette==1.10.0`, `uvicorn==0.56.0`, `httpx==0.29.0` (dev), `pywebview==6.2.1` (tabelul din ADR-0001 de actualizat la Pasul 40). Modele în `models/` (ignorate de git): htdemucs_6s, beat_this final0.ckpt, basic_pitch nmp.onnx.
 - npm (exacte, `frontend/package.json`): React 19.3.1, alphaTab 1.9.0, Vite 8.4.2, TypeScript 6.0.3 (nu 7: typescript-eslint 8.75 cere < 6.1), Vitest 5.1.2, ESLint 10.17.0. Signalsmith Stretch 1.3.2 vendorizat (nu e dependență npm).
+- Pe MacBook (2026-12-14): `uv` 0.13.15 (Homebrew), Python 3.11.18, Node 22.23.5, torch 2.15.0+cpu / numpy 2.4.6 din același `uv.lock`; modelele AI în `models/` (134 MB).
 
 ### Probleme cunoscute / datorii
 - Melodiile fără chitară clară (ex. manele, pop): stem-ul `guitar` e aproape gol, Basic Pitch scoate sute de note de încredere mică → TAB-ul e zgomot. Acum doar se avertizează (`analysis/guitar_presence.json`, prag provizoriu 0,12, de calibrat la Pasul 22c); melodiile importate înainte nu au fișierul (fără avertisment până la reimport/rebuild).
-- Basic Pitch emite fantome de octavă (curățate în `cleanup`); stem-ul `guitar` din fixture-ul sintetic e aproape mut în Demucs → separarea se validează doar cu audio real (Pasul 22c). Prag distorsionat F1 0,733 vs 0,7 (marjă mică).
+- **GuitarSet (30 fragmente, chitară acustică reală, fără Demucs):** note F1 brut 0,54 → după `cleanup` 0,62 (cleanup ajută în medie +0,085, dar strică pe 3 fragmente, ex. Rock2 comp 0,569→0,497); Basic Pitch supra-detectează (236 note estimate vs 174 reale); coardă/tastă 0,30 pe tot fluxul, 0,44 cu note perfecte (euristica alege altă poziție validă decât cea adnotată, mai ales la solo jazz/BN); beat F 0,98 pe comp vs 0,59 pe solo, tempo dublu/înjumătățit pe 5 din 15 solo (3,8–50% eroare) — confirmă problema tempo-ului de la manea. Detalii: `docs/evaluation.md`.
+- Basic Pitch emite fantome de octavă (curățate în `cleanup`); stem-ul `guitar` din fixture-ul sintetic e aproape mut în Demucs → separarea se validează doar cu audio real (Pasul 22c).
 - Marker `slow` neînregistrat (avertisment pytest); `fetch_models.py` poate lăsa `*.tmp`; `torch_cpu.dll` dublat în dist (Pasul 37); PyInstaller nefixat (Pasul 37).
 - Server: Host acceptă și `localhost:<port>`; Range pe `/media` suportat; căi respinse = 404; răspunsurile 400 ale uvicorn nu au header-ele (de documentat la Pasul 40). `DELETE` și un import simultan pot concura; nepoții unui worker ieșit nu pot fi uciși (fără Job Object).
 - Playback state trăiește doar în `library.db`. `staveProfile` deprecat în alphaTab 1.9.0 (păstrat conform planului).
-- ADR-0003/0004 au încă statusul „pending listening confirmation” (confirmarea s-a făcut; de rescris la Pasul 40).
+- Documentație: licența modelului Basic Pitch verificată (Apache-2.0, README v0.4.0); tabelul ADR-0001 actualizat cu starlette/uvicorn/pywebview/httpx (2026-12-14). Rămân „verify before release” la libsndfile/soxr/WebView2/VC++ și inventarul dependențelor tranzitive; captura `TODO-SCREENSHOT` din README.
 
 ### Pregătiri ale utilizatorului
 - [x] Pasul 38: Inno Setup 7.1.1 (semnat Pyrsys B.V.) și WebView2 standalone (semnat Microsoft) instalate/descărcate cu acordul utilizatorului; installer construit.
 - [ ] Pasul 37 (parțial): rularea `dist\TabStudio` în Windows Sandbox offline (Pasul 39) și o melodie reală prin worker-ul înghețat.
-- [ ] Pasul 22 (b): acord pentru descărcarea unui subset GuitarSet (CC BY 4.0).
+- [x] Pasul 22 (b): descărcarea subsetului GuitarSet (CC BY 4.0) aprobată; descărcat și măsurat pe 2026-12-14 (pe Mac; `eval_data/` nu e în git, dar `results.json` se regenerează cu `scripts/evaluate_guitarset.py`).
 - [ ] Pasul 22 (c): 1–2 melodii rock mp3 cu chitară clară + TAB-ul lor; ascultare Signalsmith la 0.5x/0.75x pe chitară reală.
 - [ ] Pasul 26 + Faza C: confirmarea vizuală a așezării și a modalelor (Import, Melodiile mele, Setări, Ajutor), în WebView2.
 - [ ] Faza C: dialogurile native reale (Open/Save-As) și calibrarea latenței după ureche (metronom + slider) nu au putut fi verificate automat.
@@ -247,10 +250,12 @@ Detaliile complete ale pașilor 1–15 sunt în istoricul git al acestui fișier
 - Poarta: pytest complet 875 passed (cu slow), ruff curat; frontend typecheck, lint, vitest 368, build OK. Fixture distorsionat F1 0,859 (înainte 0,7326).
 - Riscuri: o octavă reală cântată tare (ex. 40+52) pierde nota de sus; poziția preferă fret-uri mici în loc de aceeași coardă. Reimportul cere reconstruirea exe-ului/installer-ului pentru versiunea instalată.
 
-### Evaluare pe GuitarSet: pornită (2026-12-13), în curs
-- Acordul utilizatorului pentru descărcare: `annotation.zip` (39 MB) + `audio_mono-mic.zip` (657 MB) de pe Zenodo, înregistrarea 3371780 (CC BY 4.0), în `eval_data/guitarset/download/` (ignorat de git). Descărcarea a pornit seara pe PC-ul Windows; de verificat dacă e completă (657 MB).
-- Următorii pași: păstrează ~30 de fragmente variate (comp/solo, stiluri, tempo) și șterge restul; măsoară separat fiecare verigă (Basic Pitch F1 pe note, efectul `cleanup`, tempo/beat F, acuratețea coardă/fret cu note corecte, ca la Pasul 22b); compară și Tuttut (MIT) cu `fretboard.py`; trece rezultatele în `docs/evaluation.md`.
-- Idei de după măsurare: model care prezice direct coarda/tasta (TabCNN, FretNet, antrenate pe GuitarSet). Songsterr: bibliotecă umană + AI pe server, nimic de preluat direct. AutoTab: aceleași piese ca noi (Demucs + Basic Pitch) + Tuttut.
-- De verificat: licența modelului Basic Pitch (un README terț spune CC BY-NC 4.0; codul e Apache 2.0) în `THIRD_PARTY_NOTICES.md`.
-- Utilizatorul continuă de pe un MacBook: `eval_data/` nu e în git (se descarcă din nou acolo); build-ul Windows (exe/installer) nu se poate face pe Mac.
+### Evaluare GuitarSet (b) (2026-12-14) PASS
+- Pornită pe PC pe 2026-12-13 (descărcare aprobată), finalizată pe MacBook.
+- Creat: `backend/tests/support/guitarset.py` (parsare JAMS per coardă, subset determinist, metrici, randare secțiune), `backend/tests/test_guitarset_support.py` (10 teste), `scripts/evaluate_guitarset.py` (`--limit`, `--json`, `--from-json`, `--write-doc`). Modificat: `docs/evaluation.md` (tabel GuitarSet + valori sintetice reîmprospătate), `backend/tests/golden/quality_baseline.json` (valorile curente: distorsionat note F1 0,8592, rampă 0,9231/1,0), `docs/adr/0001-dependency-pins.md` (starlette/uvicorn/pywebview/httpx + nota macOS).
+- Dataset: `annotation.zip` (37 MB) + `audio_mono-mic.zip` (626 MB) din Zenodo 3371780 (CC BY 4.0) → `eval_data/guitarset/` (ignorat de git). 30 de fragmente: fiecare stil o dată pe comp și pe solo, fiecare jucător de 5 ori. Parsarea: 0 note respinse pe toate cele 360 de fișiere (max fret 19).
+- Rezultate (medii): note F1 0,5375 brut → 0,6228 după cleanup; beat F 0,7843 (comp 0,9814 / solo 0,5872); eroare tempo 7,79% (5/15 solo au tempo dublu/înjumătățit); coardă/tastă 0,3041 pe flux complet, 0,4378 cu note perfecte; 236 note estimate vs 174 reale.
+- Poarta: pytest 884 passed + 1 skipped (cu slow); ruff check + format curate.
+- Interpretare: beat tracking-ul e bun la acompaniament și cade la solo fără percuție (de atacat în `beats.py`); euristica de fretboard alege poziții valide, dar nu pe cele adnotate (candidat: model învățat — TabCNN/FretNet antrenate pe GuitarSet, sau Tuttut MIT); cleanup-ul nu e uniform bun (strică 3/30).
+- Commit: 9a75538.
 

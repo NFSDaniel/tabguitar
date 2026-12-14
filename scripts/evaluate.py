@@ -62,8 +62,11 @@ def render_doc(results: dict[str, float]) -> str:
     table = "\n".join(rows)
     return f"""# Evaluation
 
-Quality measurements for the TabStudio pipeline. Regenerate this file with
-`cd backend && python -m uv run python ../scripts/evaluate.py --write-doc`.
+Quality measurements for the TabStudio pipeline. Regenerate the synthetic table and the
+baseline with `cd backend && uv run python ../scripts/evaluate.py --write-baseline --write-doc`,
+then refresh the GuitarSet section with
+`uv run python ../scripts/evaluate_guitarset.py --write-doc` (both in that order; the second
+command rewrites only the GuitarSet section).
 
 ## Synthetic fixtures (baseline)
 

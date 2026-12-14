@@ -1,7 +1,10 @@
 # Evaluation
 
-Quality measurements for the TabStudio pipeline. Regenerate this file with
-`cd backend && python -m uv run python ../scripts/evaluate.py --write-doc`.
+Quality measurements for the TabStudio pipeline. Regenerate the synthetic table and the
+baseline with `cd backend && uv run python ../scripts/evaluate.py --write-baseline --write-doc`,
+then refresh the GuitarSet section with
+`uv run python ../scripts/evaluate_guitarset.py --write-doc` (both in that order; the second
+command rewrites only the GuitarSet section).
 
 ## Synthetic fixtures (baseline)
 
@@ -12,15 +15,15 @@ Quality measurements for the TabStudio pipeline. Regenerate this file with
 | Clean notes (single-note melody) | Beat F-measure (+-70 ms) | 1.0000 | >= 0.90 | PASS | synthetic |
 | Clean notes (single-note melody) | String/fret accuracy, full pipeline | 1.0000 | - | - | synthetic |
 | Clean notes (single-note melody) | String/fret accuracy, fretboard given perfect notes | 1.0000 | - | - | synthetic |
-| Distorted power-chord riff | Note F1 after cleanup (onset +-50 ms, exact pitch) | 0.7326 | >= 0.70 | PASS | synthetic |
+| Distorted power-chord riff | Note F1 after cleanup (onset +-50 ms, exact pitch) | 0.8592 | >= 0.70 | PASS | synthetic |
 | Distorted power-chord riff | Note F1 of raw Basic Pitch output (same matching) | 0.4980 | - | - | synthetic |
 | Distorted power-chord riff | Beat F-measure (+-70 ms) | 0.9697 | >= 0.90 | PASS | synthetic |
 | Distorted power-chord riff | String/fret accuracy, full pipeline | 0.6562 | - | - | synthetic |
 | Distorted power-chord riff | String/fret accuracy, fretboard given perfect notes | 0.7188 | - | - | synthetic |
-| Tempo ramp 100 to 130 BPM | Note F1 after cleanup (onset +-50 ms, exact pitch) | 0.8205 | - | - | synthetic |
+| Tempo ramp 100 to 130 BPM | Note F1 after cleanup (onset +-50 ms, exact pitch) | 0.9231 | - | - | synthetic |
 | Tempo ramp 100 to 130 BPM | Note F1 of raw Basic Pitch output (same matching) | 0.6713 | - | - | synthetic |
 | Tempo ramp 100 to 130 BPM | Beat F-measure (+-70 ms) | 1.0000 | >= 0.90 | PASS | synthetic |
-| Tempo ramp 100 to 130 BPM | String/fret accuracy, full pipeline | 0.9583 | - | - | synthetic |
+| Tempo ramp 100 to 130 BPM | String/fret accuracy, full pipeline | 1.0000 | - | - | synthetic |
 | Tempo ramp 100 to 130 BPM | String/fret accuracy, fretboard given perfect notes | 1.0000 | - | - | synthetic |
 
 **Synthetic rows do NOT validate source separation or real-guitar transcription quality.**
@@ -42,11 +45,64 @@ Notes on the measurements:
   `evaluate.py --write-baseline`; `backend/tests/test_quality_regression.py` (slow) compares
   against it.
 
-## GuitarSet subset (pending: needs dataset download approved by the user)
+## GuitarSet subset (real acoustic guitar, 30 excerpts)
 
-Not measured. This section needs a GuitarSet subset (CC BY 4.0), whose download the user has
-not yet approved. Once it is available, the fretboard algorithm receives the annotated notes
-and string/fret accuracy is measured against the annotations. No values are reported here.
+Source: GuitarSet (Xi et al., 2018, CC BY 4.0), hand-annotated microphone recordings. The
+subset is deterministic: for each kind (comp/solo) the 15 styles are ordered alphabetically and
+the j-th style is taken from player ``(j + kind_offset) % 6`` (offset 0 for comp, 3 for solo),
+so every style appears once per kind, both kinds cover all six players and each player appears
+five times. The microphone recording is used directly as the guitar stem, so these rows
+measure the downstream algorithms on real guitar audio but **not** source separation.
+
+| Excerpt | Style / kind | Note F1 of raw Basic Pitch output | Note F1 after cleanup | Beat F-measure (+-70 ms) | Tempo error (%) | String/fret accuracy, full pipeline | String/fret accuracy, fretboard given perfect notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 00_BN1-129-Eb_comp | BN1 / comp | 0.4733 | 0.5052 | 0.9091 | 1.1122 | 0.1278 | 0.2331 |
+| 01_BN2-131-B_comp | BN2 / comp | 0.5803 | 0.6311 | 1.0000 | 0.4315 | 0.3366 | 0.5220 |
+| 02_BN3-119-G_comp | BN3 / comp | 0.4815 | 0.4830 | 0.9922 | 0.8403 | 0.5957 | 0.9504 |
+| 03_Funk1-114-Ab_comp | Funk1 / comp | 0.5172 | 0.5786 | 1.0000 | 1.2146 | 0.4885 | 0.8333 |
+| 04_Funk2-108-Eb_comp | Funk2 / comp | 0.5089 | 0.5831 | 0.9922 | 0.7937 | 0.5258 | 0.6900 |
+| 05_Funk3-112-C#_comp | Funk3 / comp | 0.6095 | 0.6518 | 0.9922 | 0.7937 | 0.5708 | 0.9717 |
+| 00_Jazz1-130-D_comp | Jazz1 / comp | 0.5732 | 0.6344 | 0.8434 | 3.8462 | 0.0922 | 0.5194 |
+| 01_Jazz2-110-Bb_comp | Jazz2 / comp | 0.5678 | 0.5894 | 1.0000 | 1.0101 | 0.1818 | 0.3273 |
+| 02_Jazz3-137-Eb_comp | Jazz3 / comp | 0.6387 | 0.6811 | 1.0000 | 0.4645 | 0.3015 | 0.3618 |
+| 03_Rock1-130-A_comp | Rock1 / comp | 0.4841 | 0.5455 | 1.0000 | 0.3344 | 0.5849 | 0.9811 |
+| 04_Rock2-142-D_comp | Rock2 / comp | 0.5694 | 0.4973 | 0.9922 | 0.6036 | 0.2068 | 0.7535 |
+| 05_Rock3-117-Bb_comp | Rock3 / comp | 0.7352 | 0.6358 | 1.0000 | 1.3807 | 0.1206 | 0.3015 |
+| 00_SS1-100-C#_comp | SS1 / comp | 0.3619 | 0.4127 | 1.0000 | 0.0000 | 0.6422 | 0.9706 |
+| 01_SS2-107-Ab_comp | SS2 / comp | 0.5473 | 0.5481 | 1.0000 | 0.1335 | 0.2720 | 0.4330 |
+| 02_SS3-84-Bb_comp | SS3 / comp | 0.6123 | 0.6014 | 1.0000 | 0.7937 | 0.1915 | 0.3262 |
+| 03_BN1-129-Eb_solo | BN1 / solo | 0.5657 | 0.6861 | 0.3590 | 33.5548 | 0.3621 | 0.3966 |
+| 04_BN2-131-B_solo | BN2 / solo | 0.5424 | 0.7024 | 0.4950 | 35.4908 | 0.0896 | 0.0746 |
+| 05_BN3-119-G_solo | BN3 / solo | 0.4958 | 0.6111 | 0.3469 | 36.9748 | 0.1129 | 0.0645 |
+| 00_Funk1-114-Ab_solo | Funk1 / solo | 0.4700 | 0.7031 | 0.3871 | 4.3062 | 0.2241 | 0.2414 |
+| 01_Funk2-108-Eb_solo | Funk2 / solo | 0.5328 | 0.6811 | 0.9624 | 1.0101 | 0.1623 | 0.1780 |
+| 02_Funk3-112-C#_solo | Funk3 / solo | 0.5348 | 0.4530 | 0.5373 | 0.7937 | 0.1583 | 0.2014 |
+| 03_Jazz1-130-D_solo | Jazz1 / solo | 0.5751 | 0.7500 | 1.0000 | 0.3344 | 0.3286 | 0.3857 |
+| 04_Jazz2-110-Bb_solo | Jazz2 / solo | 0.5606 | 0.6900 | 0.5000 | 1.0101 | 0.2308 | 0.2179 |
+| 05_Jazz3-137-Eb_solo | Jazz3 / solo | 0.5352 | 0.6634 | 0.1364 | 50.2322 | 0.1688 | 0.1039 |
+| 00_Rock1-130-A_solo | Rock1 / solo | 0.4252 | 0.6224 | 0.6353 | 3.8462 | 0.1705 | 0.1705 |
+| 01_Rock2-142-D_solo | Rock2 / solo | 0.5455 | 0.7803 | 0.7379 | 49.6982 | 0.2281 | 0.2105 |
+| 02_Rock3-117-Bb_solo | Rock3 / solo | 0.5053 | 0.7236 | 0.8722 | 0.5530 | 0.4808 | 0.5673 |
+| 03_SS1-100-C#_solo | SS1 / solo | 0.5201 | 0.6494 | 0.8367 | 0.0000 | 0.4685 | 0.4955 |
+| 04_SS2-107-Ab_solo | SS2 / solo | 0.4561 | 0.6562 | 0.5833 | 0.1335 | 0.4925 | 0.4627 |
+| 05_SS3-84-Bb_solo | SS3 / solo | 0.5994 | 0.7345 | 0.4179 | 2.0408 | 0.2072 | 0.1892 |
+| **Mean (comp)** | | 0.5507 | 0.5719 | 0.9814 | 0.9168 | 0.3492 | 0.6117 |
+| **Mean (solo)** | | 0.5243 | 0.6738 | 0.5872 | 14.6653 | 0.2590 | 0.2640 |
+| **Mean** | | 0.5375 | 0.6228 | 0.7843 | 7.7911 | 0.3041 | 0.4378 |
+
+Notes:
+
+- String/fret ground truth comes from the per-string JAMS annotations (`data_source` 0 =
+  low E ... 5 = high e); the fret follows from the rounded MIDI pitch in standard tuning.
+- "Fretboard given perfect notes" feeds the annotated notes and annotated beat grid straight
+  into `assign_positions`, isolating the fingering algorithm from transcription errors.
+- Full-pipeline string/fret accuracy also counts missed or wrong pitches as errors.
+- Tempo error is measured against the annotated tempo (median detected beat interval).
+- "comp" excerpts are steady chord accompaniment and "solo" excerpts are improvised melody.
+  The beat tracker is reliable on comp (steady strumming) and commonly locks onto half or double
+  tempo on solo (no percussion); see the per-kind means.
+- The dataset is not in git: download `annotation.zip` and `audio_mono-mic.zip` from Zenodo
+  record 3371780 into `eval_data/guitarset/` (`annotation/` and `audio_mono-mic/` folders).
 
 ## Real songs checklist (pending: needs the user)
 

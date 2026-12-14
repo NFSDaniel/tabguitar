@@ -12,7 +12,7 @@ on the development machine (Windows 11, Python 3.11.9, no CUDA).
 
 ## Decision
 
-Environment managed by **uv** (0.13.14); `backend/uv.lock` is committed. `requires-python = "==3.11.*"`.
+Environment managed by **uv** (0.13.x); `backend/uv.lock` is committed. `requires-python = "==3.11.*"`.
 
 | Package | Pinned / resolved | Why |
 |---|---|---|
@@ -26,6 +26,10 @@ Environment managed by **uv** (0.13.14); `backend/uv.lock` is committed. `requir
 | soundfile | 0.14.0 (libsndfile 1.2.2) | Reads/writes MP3, WAV, FLAC, OGG. |
 | soxr | 1.2.0 | High-quality resampling. |
 | setuptools | <81 (80.10.2) | `resampy` (a basic-pitch dependency) still imports `pkg_resources`. |
+| starlette | ==1.10.0 | Local HTTP API and static frontend (step 23). |
+| uvicorn | ==0.56.0 | ASGI server for Starlette (step 23). |
+| pywebview | ==6.2.1 | Native window (WebView2 on Windows, WebKit on macOS) (step 25); pulls pythonnet/clr-loader/bottle on Windows and pyobjc on macOS. |
+| httpx | ==0.29.0 (dev) | Test client for the Starlette app (step 23). |
 | pytest 9.2.0, ruff 0.17.7 | dev group | |
 
 ### No TensorFlow
@@ -53,6 +57,9 @@ both `backend/` and `scripts/`. `.gitattributes` forces LF.
 ## Consequences
 
 - `uv sync --project backend --locked` reproduces the environment from scratch.
+- The same lockfile installs on macOS arm64 (`uv` fetches CPython 3.11 and the CPU wheels from the
+  `pytorch-cpu` index; verified 2026-12-14 with Python 3.11.18, torch 2.15.0, numpy 2.4.6). The
+  Windows-only packaging steps (`PyInstaller`, Inno Setup) do not run on macOS.
 - `scripts/check_env.py` also imports the submodules the pipeline needs
   (`demucs.pretrained`, `demucs.apply`, `basic_pitch.inference`, `beat_this.inference`);
   a top-level import alone missed the `pkg_resources` problem.
